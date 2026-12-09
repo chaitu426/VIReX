@@ -117,3 +117,20 @@ configs/phase2.json        full config for virex-encode -semantic ml
 ```
 
 Run the ML containers: `docker compose up -d`; see `docs/phase-2-summary.md` section 4.
+
+## Phase 3 additions
+
+```text
+internal/wire              varints, strings and an error-remembering reader, shared by the stream and the indexes
+temporal/compression       SVIR -> compact binary stream and back (dictionary, deltas, quantisation, DEFLATE)
+codec/semstream            write side: split by layer, cut into time segments, compress, build the AI index
+index/                     BlockRef and Source (shared); temporal (time -> segments), entity, text, vector, bundle (AI_INDEX section)
+codec/decoder              semantic.go: lazy segment reader; frame.go: frame at time t via ffmpeg from the nearest key frame;
+                           unified.go: UnifiedVideo (frames + semantics at a time, search, evidence); view.go: API types; rates.go: rate table
+api/                       HTTP handlers, directory library, openapi.yaml
+cmd/virex-query            terminal front end to UnifiedVideo
+cmd/virex-server           HTTP server for a directory of .virex files
+tests/fixture              builds a real .virex (clip + fake ML server) for decoder, API and CLI tests
+```
+
+Dependencies still point one way: `api` and `cmd/*` use `codec/decoder`; `codec/decoder` uses `codec/container`, `index/*` and `temporal/compression`; the indexes and the compressor use only `svir/schema` and `internal/wire`. `codec/pipeline` uses `codec/semstream` to write what `codec/decoder` reads.

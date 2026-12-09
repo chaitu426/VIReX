@@ -172,7 +172,7 @@ func TestRoundTripAllClips(t *testing.T) {
 					t.Fatalf("bad cost line %q: %v", l, err)
 				}
 				stages[r.Stage] = true
-				if r.WallMS <= 0 && r.Stage != "container_write" {
+				if r.WallMS <= 0 && r.Stage != "container_write" && r.Stage != "index_build" { // index_build can finish in under a clock tick
 					t.Errorf("stage %s has wall_ms %v", r.Stage, r.WallMS)
 				}
 			}
@@ -266,6 +266,7 @@ func TestSemanticSectionWithoutReadingPixels(t *testing.T) {
 	cfg := pipeline.DefaultConfig()
 	cfg.SkipSampling = true
 	cfg.Semantic = "fake"
+	cfg.SemanticFormat = pipeline.FormatProtobuf // this test is about the plain Protobuf format
 	virex, _, _ := encode(t, src, cfg)
 
 	f, _ := os.Open(virex)
@@ -306,6 +307,7 @@ func TestSplitLayersRoundTrip(t *testing.T) {
 	cfg := pipeline.DefaultConfig()
 	cfg.SkipSampling = true
 	cfg.Semantic = "fake"
+	cfg.SemanticFormat = pipeline.FormatProtobuf
 	cfg.SplitLayers = true
 	virex, _, _ := encode(t, src, cfg)
 

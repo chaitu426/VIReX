@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"virex/codec/container"
 	"virex/codec/pipeline"
 	"virex/codec/pixel"
 	"virex/codec/sampler"
 	"virex/cost"
+	"virex/index"
 )
 
 const usage = "usage: virex-encode input.mp4 -o out.virex [flags]"
@@ -42,12 +44,16 @@ func run(args []string) int {
 		mlWork   = fs.Int("ml-workers", 0, "ml: frames analysed in parallel (default 4)")
 		noOCR    = fs.Bool("ml-no-ocr", false, "ml: do not run OCR")
 		noDetect = fs.Bool("ml-no-detect", false, "ml: do not run object detection")
-		split    = fs.Bool("split-layers", false, "one SEMANTIC section per layer")
+		split    = fs.Bool("split-layers", false, "one SEMANTIC section per layer (protobuf format only; compact always splits)")
+		format   = fs.String("semantic-format", "", "how the SVIR is stored: compact (default) or protobuf (Phase 1/2 format)")
+		segSecs  = fs.Float64("segment-seconds", 0, "compact: seconds of video per stored semantic segment (default 60)")
+		noDefl   = fs.Bool("no-deflate", false, "compact: do not run DEFLATE over the segments")
 		costLog  = fs.String("cost-log", "", "append JSON-lines cost records to this file")
 		quiet    = fs.Bool("q", false, "print nothing but errors")
 	)
 	valued := map[string]bool{"o": true, "config": true, "pixel": true, "crf": true, "preset": true, "gop": true,
 		"sample": true, "n": true, "seconds": true, "semantic": true, "cost-log": true,
+		"semantic-format": true, "segment-seconds": true,
 		"ml-detect": true, "ml-ocr": true, "ml-workers": true}
 	input, rest := splitInput(args, valued)
 	if err := fs.Parse(rest); err != nil {
@@ -124,6 +130,13 @@ func run(args []string) int {
 	if *split {
 		cfg.SplitLayers = true
 	}
+	if *format != "" {
+		cfg.SemanticFormat = *format
+	}
+	if *segSecs != 0 {
+		cfg.SegmentSeconds = *segSecs
+	}
+	cfg.NoDeflate = cfg.NoDeflate || *noDefl
 
 	if *out == "" {
 		*out = strings.TrimSuffix(input, filepath.Ext(input)) + ".virex"
@@ -166,6 +179,20 @@ func run(args []string) int {
 			fmt.Printf("  ml calls   %d detect, %d ocr (%d reused), %.1fs model time\n",
 				sm.DetectCalls, sm.OCRCalls, sm.OCRReused, sm.InferenceMS/1000)
 		}
+		if c := rep.Compression; c != nil {
+			var proto, packed, grounding int
+			for _, l := range c.Layers {
+				proto += l.ProtoBytes
+				packed += l.StreamBytes
+				grounding += l.PixelRefBytes
+			}
+			fmt.Printf("  semantic   compact: %d B (protobuf %d B, %s), pixel_ref %d B before DEFLATE, index %d B\n",
+				packed, proto, ratio(proto, packed), grounding, c.IndexBytes)
+			for _, l := range c.Layers {
+				fmt.Printf("    layer %-3s %3d segments, %6d blocks, %7d B (protobuf %d B)\n",
+					layerName(l.Layer), l.Segments, l.Blocks, l.StreamBytes, l.ProtoBytes)
+			}
+		}
 		fmt.Printf("  size       source %s, pixel stream %s, .virex %s\n", mb(rep.SourceBytes), mb(rep.PixelBytes), mb(rep.OutputBytes))
 		fmt.Printf("  time       %.2fs\n", time.Since(start).Seconds())
 	}
@@ -189,3 +216,12 @@ func splitInput(args []string, valued map[string]bool) (string, []string) {
 }
 
 func mb(b int64) string { return fmt.Sprintf("%.2f MB", float64(b)/1e6) }
+
+func ratio(from, to int) string {
+	if to == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.1fx smaller", float64(from)/float64(to))
+}
+
+func layerName(l container.Layer) string { return index.LayerName(index.Layer(l)) }

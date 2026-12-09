@@ -27,6 +27,7 @@ const (
 	SectionTemporalIndex SectionType = 3
 	SectionMetadata      SectionType = 4
 	SectionAudio         SectionType = 5 // reserved: lectures carry speech (ASR later)
+	SectionAIIndex       SectionType = 6 // entity, text and vector indexes over the semantic sections
 )
 
 func (t SectionType) String() string {
@@ -41,6 +42,8 @@ func (t SectionType) String() string {
 		return "METADATA"
 	case SectionAudio:
 		return "AUDIO"
+	case SectionAIIndex:
+		return "AI_INDEX"
 	}
 	return fmt.Sprintf("UNKNOWN(%d)", uint16(t))
 }
@@ -60,6 +63,10 @@ const (
 // Section flag bits.
 const (
 	FlagZstd uint8 = 1 << 0
+	// FlagCompact marks a SEMANTIC section holding the compact binary stream written by
+	// temporal/compression instead of a plain Protobuf SVIRDocument. Files without the
+	// flag (Phase 1 and 2) stay readable.
+	FlagCompact uint8 = 1 << 1
 )
 
 // Pixel codecs.

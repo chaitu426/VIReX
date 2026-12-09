@@ -13,6 +13,7 @@ import (
 
 	"virex/codec/container"
 	"virex/codec/decoder"
+	"virex/index"
 	"virex/svir/schema"
 )
 
@@ -105,34 +106,29 @@ func printInfo(rd *container.Reader) {
 	fmt.Printf("format %d.%d (needs reader >= %d.%d), schema %d.%d\n", h.FormatMajor, h.FormatMinor, h.MinReaderMajor, h.MinReaderMinor, h.SchemaMajor, h.SchemaMinor)
 	fmt.Printf("video  %dx%d, nominal %d/%d fps, timescale %d, duration %.3fs, codec id %d\n",
 		h.Width, h.Height, h.FPSNum, h.FPSDen, h.Timescale, float64(h.Duration)/float64(h.Timescale), h.PixelCodec)
-	fmt.Printf("%-16s %-6s %12s %12s  %s\n", "section", "layer", "offset", "length", "crc32")
+	fmt.Printf("%-16s %-6s %12s %12s  %-8s %-17s %s\n", "section", "layer", "offset", "length", "crc32", "time range (s)", "format")
+	ts := float64(h.Timescale)
 	for _, e := range rd.Sections {
-		fmt.Printf("%-16s %-6d %12d %12d  %08x\n", e.Type, e.Layer, e.Offset, e.Length, e.CRC32)
+		rng, format := "", ""
+		if e.Type == container.SectionSemantic {
+			format = "protobuf"
+			if e.Flags&container.FlagCompact != 0 {
+				format = "compact"
+			}
+			if e.Start != 0 || e.End != 0 {
+				rng = fmt.Sprintf("%.2f-%.2f", float64(e.Start)/ts, float64(e.End)/ts)
+			} else {
+				rng = "whole"
+			}
+		}
+		fmt.Printf("%-16s %-6s %12d %12d  %08x %-17s %s\n", e.Type, layerLabel(e.Layer), e.Offset, e.Length, e.CRC32, rng, format)
 	}
 }
 
 func writeSVIR(rd *container.Reader, path string) error {
-	var docs []*schema.SVIRDocument
-	for _, e := range rd.Sections {
-		if e.Type != container.SectionSemantic {
-			continue
-		}
-		b, err := rd.ReadSection(e)
-		if err != nil {
-			return err
-		}
-		d, err := schema.Unmarshal(b)
-		if err != nil {
-			return err
-		}
-		docs = append(docs, d)
-	}
-	if len(docs) == 0 {
-		return fmt.Errorf("file has no SEMANTIC section")
-	}
-	m := docs[0]
-	if len(docs) > 1 {
-		m = schema.Merge(docs...)
+	m, err := decoder.ReadSVIR(rd)
+	if err != nil {
+		return err
 	}
 	j, err := schema.ToJSON(m)
 	if err != nil {
@@ -143,4 +139,11 @@ func writeSVIR(rd *container.Reader, path string) error {
 		return err
 	}
 	return os.WriteFile(path, append(j, '\n'), 0o644)
+}
+
+func layerLabel(l container.Layer) string {
+	if l == container.LayerNone {
+		return "-"
+	}
+	return index.LayerName(index.Layer(l))
 }
