@@ -165,3 +165,12 @@ offset 0   ┌──────────────────────
            │ METADATA (optional, JSON)    │
            └──────────────────────────────┘
 ```
+
+## 9. Additions in Phase 3 (container stays 1.0)
+
+Nothing in the header or the section table changed, so Phase 1 and 2 files and readers still work together. Two additive values were defined:
+
+- **Section type 6 `AI_INDEX`**: entity, text and vector indexes. See `docs/semantic-stream-v1.md`.
+- **Section flag bit 1 `FlagCompact`**: the SEMANTIC section holds the compact stream of `docs/semantic-stream-v1.md`, not a Protobuf `SVIRDocument`.
+
+The SEMANTIC time range (`start`, `end` in the table) is now used: a layer is stored as several sections, each covering a time window. A Phase 1 reader treats a flagged section as unreadable semantic data, never as pixels, so video decoding is unaffected.

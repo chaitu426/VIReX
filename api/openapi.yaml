@@ -1,0 +1,204 @@
+openapi: 3.0.3
+info:
+  title: VIReX Semantic Video API
+  version: "1.0"
+  description: |
+    Read access to .virex files: frames, objects, text, events, entities, keyword search
+    and evidence. Times are seconds. Every block in a response has a `block` id; pass it to
+    the evidence routes to see the pixels the fact came from.
+
+    Any read accepts `layers=L0,L1` to open only those semantic layers (L0 entities and
+    objects, L1 events/actions/relations/scenes, L2 text, L3 embeddings). Answers then
+    come from the opened layers alone, and the others are never read from the file.
+servers:
+  - url: /
+paths:
+  /healthz:
+    get:
+      summary: Liveness check
+      responses:
+        "200": { description: The server is up, content: { application/json: { schema: { type: object } } } }
+  /openapi.yaml:
+    get:
+      summary: This document
+      responses:
+        "200": { description: The OpenAPI document, content: { application/yaml: { schema: { type: string } } } }
+  /videos:
+    get:
+      summary: List the available videos
+      responses:
+        "200":
+          description: Video ids
+          content: { application/json: { schema: { $ref: "#/components/schemas/VideoList" } } }
+  /video/{id}:
+    get:
+      summary: Describe a video (header facts, layers, segments)
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/layers" } ]
+      responses:
+        "200": { description: Video info, content: { application/json: { schema: { $ref: "#/components/schemas/VideoInfo" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/frame:
+    get:
+      summary: GetFrame(t) - the picture shown at time t
+      description: Decodes only the GOP around t. `X-Frame-Time` carries the presentation time of the frame returned.
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/t" } ]
+      responses:
+        "200": { description: JPEG, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/at:
+    get:
+      summary: Everything known at time t (entities, objects, text, actions, events, relations, scene)
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/t" }, { $ref: "#/components/parameters/layers" } ]
+      responses:
+        "200": { description: Snapshot, content: { application/json: { schema: { $ref: "#/components/schemas/Snapshot" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/objects:
+    get:
+      summary: GetObjects(t) - each entity alive at t with its latest detection
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/t" }, { $ref: "#/components/parameters/layers" } ]
+      responses:
+        "200": { description: Objects, content: { application/json: { schema: { type: object, properties: { t: { type: number }, objects: { type: array, items: { type: object } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/text:
+    get:
+      summary: GetText(t) - text visible at time t
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/t" }, { $ref: "#/components/parameters/layers" } ]
+      responses:
+        "200": { description: Texts, content: { application/json: { schema: { type: object, properties: { t: { type: number }, texts: { type: array, items: { type: object } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/events:
+    get:
+      summary: GetEvents(start, end) - events overlapping the range, in time order
+      description: Reads only the stored segments that overlap the range.
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { name: start, in: query, required: true, schema: { type: number, minimum: 0 }, description: Range start in seconds }
+        - { name: end, in: query, required: true, schema: { type: number, minimum: 0 }, description: Range end in seconds (not before start) }
+        - { $ref: "#/components/parameters/layers" }
+      responses:
+        "200": { description: Events, content: { application/json: { schema: { type: object, properties: { start: { type: number }, end: { type: number }, events: { type: array, items: { type: object } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/timeline:
+    get:
+      summary: GetTimeline() - scenes, events and entity lifetimes
+      description: Reads every opened segment once.
+      parameters: [ { $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/layers" } ]
+      responses:
+        "200": { description: Timeline, content: { application/json: { schema: { type: object } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/entities/{eid}:
+    get:
+      summary: GetEntity(id) - lifetime, track, actions, attributes, relations and events
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { name: eid, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { $ref: "#/components/parameters/layers" }
+      responses:
+        "200": { description: Entity detail, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/search:
+    get:
+      summary: SearchSemantic(q) - keyword search over text, events, actions, relations, scenes and entity types
+      description: Words are matched by stem ("writing" finds "writes"). Search by meaning (embeddings) arrives in Phase 4.
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { name: q, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+        - { $ref: "#/components/parameters/layers" }
+      responses:
+        "200": { description: Hits, best first, content: { application/json: { schema: { type: object, properties: { q: { type: string }, hits: { type: array, items: { $ref: "#/components/schemas/SearchHit" } } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/evidence/{block}:
+    get:
+      summary: GetEvidence(block) - the block, its pixel_ref and links to the frame and the crop
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { $ref: "#/components/parameters/block" }
+        - { $ref: "#/components/parameters/layers" }
+      responses:
+        "200": { description: Evidence, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/evidence/{block}/{part}:
+    get:
+      summary: The picture behind a block
+      description: "`frame` is the whole frame the fact was derived from, `crop` its region."
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - { $ref: "#/components/parameters/block" }
+        - { name: part, in: path, required: true, schema: { type: string, enum: [frame, crop] } }
+        - { $ref: "#/components/parameters/layers" }
+      responses:
+        "200": { description: JPEG, content: { image/jpeg: { schema: { type: string, format: binary } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /video/{id}/query:
+    get:
+      summary: QueryVideo(question) - not implemented until Phase 4
+      parameters: [ { $ref: "#/components/parameters/id" } ]
+      responses:
+        "501": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      summary: QueryVideo(question) - not implemented until Phase 4
+      parameters: [ { $ref: "#/components/parameters/id" } ]
+      responses:
+        "501": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+components:
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string }, description: Video id (the file name without .virex) }
+    t: { name: t, in: query, required: true, schema: { type: number, minimum: 0 }, description: Time in seconds }
+    block: { name: block, in: path, required: true, schema: { type: string, example: L1.3.event.12 }, description: "Block id: layer.segment.kind.ordinal" }
+    layers: { name: layers, in: query, schema: { type: string, example: "L0,L1" }, description: Open only these layers (comma separated) }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { type: object, properties: { error: { type: string } }, required: [error] } } }
+  schemas:
+    VideoList: { type: object, properties: { videos: { type: array, items: { type: string } } }, required: [videos] }
+    VideoInfo:
+      type: object
+      properties:
+        width: { type: integer }
+        height: { type: integer }
+        fps: { type: number }
+        duration: { type: number }
+        timescale: { type: integer }
+        frames: { type: integer }
+        format: { type: string }
+        schema: { type: string }
+        layers: { type: array, items: { type: string } }
+        segments: { type: object, additionalProperties: { type: integer } }
+        has_pixels: { type: boolean }
+        has_ai_index: { type: boolean }
+        compact_semantics: { type: boolean }
+    Snapshot:
+      type: object
+      properties:
+        t: { type: number }
+        scene: { type: object }
+        entities: { type: array, items: { type: object } }
+        objects: { type: array, items: { type: object } }
+        texts: { type: array, items: { type: object } }
+        actions: { type: array, items: { type: object } }
+        events: { type: array, items: { type: object } }
+        relations: { type: array, items: { type: object } }
+    SearchHit:
+      type: object
+      properties:
+        block: { type: string }
+        layer: { type: string }
+        kind: { type: string }
+        t: { type: number }
+        score: { type: number }
+        matched: { type: array, items: { type: string } }
+        summary: { type: string }
+        pixel_ref: { type: object }

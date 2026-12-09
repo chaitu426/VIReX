@@ -16,14 +16,22 @@ import (
 	"virex/codec/pixel"
 	"virex/codec/sampler"
 	"virex/codec/scheduler"
+	"virex/codec/semstream"
 	"virex/cost"
 	"virex/semantic/analyze"
 	"virex/svir/schema"
+	"virex/temporal/compression"
 	"virex/temporal/engine"
 )
 
+// Semantic storage formats (Config.SemanticFormat).
+const (
+	FormatCompact  = "compact"
+	FormatProtobuf = "protobuf"
+)
+
 // ToolVersion is written into every file's metadata.
-const ToolVersion = "virex-encode 0.2"
+const ToolVersion = "virex-encode 0.3"
 
 // Config is everything an encode needs. It is the shape of configs/default.json.
 type Config struct {
@@ -40,7 +48,16 @@ type Config struct {
 	ML MLConfig `json:"ml"`
 	// Engine configures tracking and the event, action and relation rules (Semantic "ml").
 	Engine engine.Config `json:"engine"`
-	// SplitLayers stores one SEMANTIC section per layer instead of one for all.
+	// SemanticFormat is how the SVIR is stored: "compact" (Phase 3: compressed, cut into
+	// time segments per layer, with an AI index) or "protobuf" (Phase 1 and 2: one plain
+	// Protobuf document). Empty means compact.
+	SemanticFormat string `json:"semantic_format"`
+	// SegmentSeconds is the time window of one stored segment (compact only). 0 = 60.
+	SegmentSeconds float64 `json:"segment_seconds"`
+	// NoDeflate switches off DEFLATE over the compact payload (compact only).
+	NoDeflate bool `json:"no_deflate"`
+	// SplitLayers stores one SEMANTIC section per layer instead of one for all
+	// (protobuf only; the compact format always stores each layer on its own).
 	SplitLayers bool `json:"split_layers"`
 
 	// FrameBuffer is how many decoded frames may wait between ffmpeg and the sampler.
@@ -52,12 +69,13 @@ type Config struct {
 // DefaultConfig returns the Phase 1 defaults.
 func DefaultConfig() Config {
 	return Config{
-		Pixel:       pixel.Options{Mode: pixel.ModeAuto, CRF: pixel.DefaultCRF, Preset: pixel.DefaultPreset, GOPSeconds: pixel.DefaultGOPSeconds},
-		Sampler:     sampler.Config{Mode: sampler.SceneChange, MaxGapSeconds: 10},
-		Semantic:    "empty",
-		Engine:      engine.DefaultConfig(),
-		FrameBuffer: 8,
-		QueueBuffer: 4,
+		Pixel:          pixel.Options{Mode: pixel.ModeAuto, CRF: pixel.DefaultCRF, Preset: pixel.DefaultPreset, GOPSeconds: pixel.DefaultGOPSeconds},
+		Sampler:        sampler.Config{Mode: sampler.SceneChange, MaxGapSeconds: 10},
+		Semantic:       "empty",
+		Engine:         engine.DefaultConfig(),
+		SemanticFormat: FormatCompact,
+		FrameBuffer:    8,
+		QueueBuffer:    4,
 	}
 }
 
@@ -70,6 +88,7 @@ type Report struct {
 	KeyFrames     int
 	Sampled       int
 	Semantic      *SemanticSummary // nil unless Config.Semantic is "ml"
+	Compression   *CompressionMeta // nil for the protobuf format
 	SourceBytes   int64
 	PixelBytes    int64
 	OutputBytes   int64
@@ -105,11 +124,23 @@ type Metadata struct {
 	AudioDropped string         `json:"audio_dropped,omitempty"`
 	// Set when the semantic pass ran (semantic "ml"): which models produced the results
 	// and what the pass did, so every block can be traced to a model version.
-	Models   []ModelRecord `json:"models,omitempty"`
-	Semantic *SemanticMeta `json:"semantic_pass,omitempty"`
+	Models   []ModelRecord  `json:"models,omitempty"`
+	Semantic *SemanticMeta  `json:"semantic_pass,omitempty"`
 	Engine   *engine.Config `json:"engine,omitempty"`
-	Frames       int            `json:"frames"`
-	KeyFrames    int            `json:"key_frames"`
+	// Set for the compact format: sizes per layer (the rate table, C3), what grounding
+	// costs (C4) and the index size.
+	Compression *CompressionMeta `json:"compression,omitempty"`
+	Frames      int              `json:"frames"`
+	KeyFrames   int              `json:"key_frames"`
+}
+
+// CompressionMeta describes the compact semantic stream of a file.
+type CompressionMeta struct {
+	Format         string                 `json:"format"`
+	SegmentSeconds float64                `json:"segment_seconds"`
+	Deflate        bool                   `json:"deflate"`
+	Layers         []semstream.LayerStats `json:"layers"`
+	IndexBytes     int                    `json:"index_bytes"`
 }
 
 // Encode turns src into a .virex file at out. workDir holds temporary files and is
@@ -233,13 +264,14 @@ func Encode(ctx context.Context, src, out string, cfg Config, log *cost.Logger) 
 		sp.Note(fmt.Sprintf("%d entities, %d events, %d relations", len(mlDoc.Entities), len(mlDoc.Events), len(mlDoc.Relations)))
 		sp.End()
 	}
-	semantic, err := buildSemantic(cfg, px, mlDoc)
+	semantic, err := buildSemantic(cfg, px, mlDoc, log)
 	if err != nil {
 		return nil, err
 	}
+	meta.Compression, rep.Compression = semantic.meta, semantic.meta
 
 	sp = log.Stage("container_write")
-	if err := writeContainer(out, vi, px, semantic, meta); err != nil {
+	if err := writeContainer(out, vi, px, semantic, &meta); err != nil {
 		return nil, err
 	}
 	st, err := os.Stat(out)
@@ -288,11 +320,20 @@ func runSampler(ctx context.Context, src string, vi encoder.VideoInfo, pkts []en
 
 // section is one SEMANTIC section to write.
 type section struct {
-	layer container.Layer
-	data  []byte
+	layer      container.Layer
+	flags      uint8
+	start, end int64 // time range for the section table; 0,0 = the whole stream
+	data       []byte
 }
 
-func buildSemantic(cfg Config, px *pixel.Result, mlDoc *schema.SVIRDocument) ([]section, error) {
+// semanticParts is everything the semantic pass adds to the file.
+type semanticParts struct {
+	sections []section
+	index    []byte           // AI_INDEX section; nil when the format has none
+	meta     *CompressionMeta // nil for the protobuf format
+}
+
+func buildSemantic(cfg Config, px *pixel.Result, mlDoc *schema.SVIRDocument, log *cost.Logger) (*semanticParts, error) {
 	var doc *schema.SVIRDocument
 	switch cfg.Semantic {
 	case "", "empty":
@@ -312,9 +353,44 @@ func buildSemantic(cfg Config, px *pixel.Result, mlDoc *schema.SVIRDocument) ([]
 	if err := schema.Validate(doc, true); err != nil {
 		return nil, err
 	}
+	switch cfg.SemanticFormat {
+	case "", FormatCompact:
+		return buildCompact(cfg, px, doc, log)
+	case FormatProtobuf:
+		secs, err := buildProtobuf(cfg, doc)
+		return &semanticParts{sections: secs}, err
+	}
+	return nil, fmt.Errorf("pipeline: unknown semantic format %q (want %s or %s)", cfg.SemanticFormat, FormatCompact, FormatProtobuf)
+}
+
+func buildCompact(cfg Config, px *pixel.Result, doc *schema.SVIRDocument, log *cost.Logger) (*semanticParts, error) {
+	opt := semstream.Options{
+		SegmentSeconds: cfg.SegmentSeconds, Timescale: px.Timescale,
+		Compress: compression.Options{Deflate: !cfg.NoDeflate},
+	}
+	res, err := semstream.Build(doc, opt, log)
+	if err != nil {
+		return nil, err
+	}
+	secs := semanticParts{index: res.Index}
+	for _, sg := range res.Segments {
+		secs.sections = append(secs.sections, section{layer: sg.Layer, flags: container.FlagCompact, start: sg.Start, end: sg.End, data: sg.Data})
+	}
+	segSeconds := cfg.SegmentSeconds
+	if segSeconds <= 0 {
+		segSeconds = semstream.DefaultSegmentSeconds
+	}
+	secs.meta = &CompressionMeta{
+		Format: FormatCompact, SegmentSeconds: segSeconds, Deflate: opt.Compress.Deflate,
+		Layers: res.Layers, IndexBytes: res.IndexBytes,
+	}
+	return &secs, nil
+}
+
+func buildProtobuf(cfg Config, doc *schema.SVIRDocument) ([]section, error) {
 	if !cfg.SplitLayers {
 		b, err := schema.Marshal(doc)
-		return []section{{container.LayerAll, b}}, err
+		return []section{{layer: container.LayerAll, data: b}}, err
 	}
 	parts := schema.SplitByLayer(doc)
 	var layers []int
@@ -328,16 +404,16 @@ func buildSemantic(cfg Config, px *pixel.Result, mlDoc *schema.SVIRDocument) ([]
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, section{container.Layer(l), b})
+		out = append(out, section{layer: container.Layer(l), data: b})
 	}
 	if len(out) == 0 { // an empty document still gets its section
 		b, _ := schema.Marshal(doc)
-		out = append(out, section{container.LayerAll, b})
+		out = append(out, section{layer: container.LayerAll, data: b})
 	}
 	return out, nil
 }
 
-func writeContainer(out string, vi encoder.VideoInfo, px *pixel.Result, semantic []section, meta Metadata) error {
+func writeContainer(out string, vi encoder.VideoInfo, px *pixel.Result, semantic *semanticParts, meta *Metadata) error {
 	metaJSON, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
@@ -365,7 +441,11 @@ func writeContainer(out string, vi encoder.VideoInfo, px *pixel.Result, semantic
 		PixelCodec:  container.CodecH264AnnexB,
 		SchemaMajor: schema.VersionMajor, SchemaMinor: schema.VersionMinor,
 	}
-	w, err := container.NewWriter(f, h, 3+len(semantic))
+	count := 3 + len(semantic.sections)
+	if semantic.index != nil {
+		count++
+	}
+	w, err := container.NewWriter(f, h, count)
 	if err != nil {
 		return err
 	}
@@ -380,8 +460,13 @@ func writeContainer(out string, vi encoder.VideoInfo, px *pixel.Result, semantic
 	if err := w.AddSection(container.SectionTemporalIndex, container.LayerNone, 0, bytesReader(container.EncodeFrameIndex(px.Records))); err != nil {
 		return err
 	}
-	for _, s := range semantic {
-		if err := w.AddSection(container.SectionSemantic, s.layer, 0, bytesReader(s.data)); err != nil {
+	for _, s := range semantic.sections {
+		if err := w.AddSegment(container.SectionSemantic, s.layer, s.flags, s.start, s.end, bytesReader(s.data)); err != nil {
+			return err
+		}
+	}
+	if semantic.index != nil {
+		if err := w.AddSection(container.SectionAIIndex, container.LayerNone, 0, bytesReader(semantic.index)); err != nil {
 			return err
 		}
 	}

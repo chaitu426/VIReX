@@ -1,0 +1,214 @@
+# VIReX Phase 2 Test Results
+
+Summary of the Phase 2 checks run on the Apple Silicon MacBook Air, based on the terminal output shared during testing.
+
+## Environment
+
+- OS: macOS; exact version not recorded
+- Architecture: Apple Silicon (`arm64`)
+- Go: `go build ./...` completed successfully; Go version not recorded
+- Python: 3.11.9 in `ml-service/.venv`
+- FFmpeg / ffprobe: 9.0.2 from the Conda `virex-ffmpeg` environment
+- Video encoder: `libx264` available
+- ML runtime: Docker containers using CPU
+- Models: Ultralytics YOLOv8n 8.4.186 and EasyOCR 1.7.2
+
+## Test results
+
+| Step | Result |
+|---|---|
+| Python tests (Step 1) | User reports completed. Pass/fail output and test count were not included in the shared terminal output. |
+| Go tests (Step 2) | User reports completed. The shared output confirms `go build ./...` passed, but does not include the `go test` result. |
+| Fake-model Docker test (Step 4) | Passed. Fake detector and OCR services responded; the fake clip encoded and decoded with expected fake text and events. |
+| Real-model Docker services (Step 5) | Passed. Detector and OCR health endpoints returned `status: ok` with the expected models and CPU device. |
+| Single-image test (Step 6) | Detector found a person at 93.9% confidence. OCR completed but returned no lines for the supplied image. |
+| Real-video encode (Step 7) | Passed. `benchmark/real_clip_full-roundtrip.mp4` encoded and its `.virex` file decoded successfully. |
+| Cost-log review (Step 8) | Completed for the real-video run. |
+
+The Python and Go test commands were reported as done, but their result output was not available in the shared transcript. Replace those two entries with the actual pass counts/results if you have the test output.
+
+## Real-video run
+
+Input: `benchmark/real_clip_full-roundtrip.mp4`  
+Run ID: `real_clip_full-roundtrip.mp4-1792846772`
+
+- Duration: 569.708 seconds (about 9.5 minutes)
+- Resolution / frame rate: 1280x720, nominal 24 fps
+- Frames in source: 13,673
+- Frames sampled for semantic analysis: 574
+- Encode elapsed time: 82.18 seconds
+- Source size: 17.16 MB
+- Pixel stream size: 17.19 MB
+- `.virex` output size: 17.70 MB
+- Detector calls: 574
+- OCR calls actually made: 22
+- OCR results reused: 552 of 574 frames
+- Model calls reported failed: 0
+- SVIR: 3 entities, 6 object detections, 110 text blocks, 124 events, 9 scenes, 4 temporal blocks, 3 attributes, 0 actions, 0 relations
+
+### Model timing and traffic
+
+- Mean detector request latency: 460.18 ms (574 calls); median 271.93 ms; p95 1,344.11 ms.
+- Mean OCR request latency: 2,906.81 ms (22 actual calls); median 2,751.91 ms; p95 3,744.32 ms.
+- Sum of model-call input bytes: 1,647,820,800 bytes, approximately 1.65 GB across calls. This is repeated frame traffic, not the source-video size.
+- The semantic pass took 81.93 seconds. The encoder reported 312.5 seconds of model time, which is accumulated work time and can exceed elapsed time when calls run concurrently.
+
+### Semantic quality notes
+
+- OCR captured recognizable presentation text, including “Semantic Video Codec”; some OCR errors are present (for example, “AI” appeared as “Al”).
+- The detected entities were `frisbee`, `clock`, and `kite`. These labels should be visually checked against the video; they may be false positives on slide imagery.
+- Events comprised 107 `text_appeared`, 3 `text_changed`, 8 `scene_changed`, and one each of `clock_appeared`, `clock_disappeared`, `frisbee_entered`, `frisbee_left`, `kite_entered`, and `kite_left`.
+- Scene labels are generic (`shot_01` through `shot_09`), not generated descriptions.
+- No actions or relations were emitted. The run did not demonstrate person tracking.
+- A JSON-level bounds check found no object or text boxes outside normalized image bounds.
+
+## Issues encountered and resolution
+
+1. The first Docker build timed out while downloading the large `opencv_python_headless` wheel from `files.pythonhosted.org`. Retrying the build allowed dependency installation to proceed.
+2. Model initialization then failed because `libxcb.so.1` was missing. `libxcb1` was added to the Debian packages in `ml-service/Dockerfile`.
+3. The next build reported missing `libGL.so.1`. `libgl1` was added to `ml-service/Dockerfile`.
+4. After those changes, the image built and both model services started and returned healthy JSON responses.
+
+## Artifacts
+
+- `real.virex`: encoded real-video file
+- `real.json`: decoded SVIR JSON export
+- `cost.jsonl`: cost log containing both the fake and real-video runs
+- `fake_demo.virex`: fake-model integration output
+
+The cost log contains more than one run. The figures in this report filter for run ID `real_clip_full-roundtrip.mp4-1792846772`.
+
+## Machine-readable summary
+
+```json
+{
+  "machine": {
+    "os": "macOS",
+    "architecture": "arm64",
+    "device": "MacBook Air",
+    "macos_version": null,
+    "cpu_cores": null,
+    "ram_gb": null,
+    "gpu": "Apple Silicon; ML Docker containers ran on CPU"
+  },
+  "environment": {
+    "go_version": null,
+    "go_build": "passed",
+    "go_tests": "reported completed; result output not provided",
+    "python_version": "3.11.9",
+    "python_tests": "reported completed; result output not provided",
+    "ffmpeg_version": "9.0.2",
+    "ffprobe_version": "9.0.2",
+    "libx264": true,
+    "detector": "Ultralytics YOLOv8n 8.4.186",
+    "ocr": "EasyOCR 1.7.2",
+    "ml_device": "cpu"
+  },
+  "tests": {
+    "fake_docker_integration": {
+      "status": "passed",
+      "reported_output": {
+        "entities": 1,
+        "events": 3,
+        "actions": 1,
+        "text_blocks": 1,
+        "expected_fake_text_and_events_seen": true
+      }
+    },
+    "real_model_health": "passed",
+    "single_image_detection": {
+      "status": "passed",
+      "inference_ms": 95.28,
+      "person_confidence": 0.939
+    },
+    "single_image_ocr": {
+      "status": "completed",
+      "inference_ms": 721.32,
+      "lines_returned": 0
+    }
+  },
+  "real_video_run": {
+    "run_id": "real_clip_full-roundtrip.mp4-1792846772",
+    "input": "benchmark/real_clip_full-roundtrip.mp4",
+    "duration_seconds": 569.708,
+    "resolution": "1280x720",
+    "nominal_fps": 24,
+    "source_frames": 13673,
+    "sampled_frames": 574,
+    "encode_elapsed_seconds": 82.18,
+    "source_size_mb": 17.16,
+    "pixel_stream_size_mb": 17.19,
+    "virex_size_mb": 17.70,
+    "detector_calls": 574,
+    "ocr_actual_calls": 22,
+    "ocr_reused_frames": 552,
+    "failed_model_calls": 0,
+    "detector_latency_ms": {
+      "mean": 460.18,
+      "median": 271.93,
+      "p95": 1344.11
+    },
+    "ocr_latency_ms": {
+      "mean_actual_calls": 2906.81,
+      "median_actual_calls": 2751.91,
+      "p95_actual_calls": 3744.32
+    },
+    "model_input_bytes_total": 1647820800,
+    "semantic_pass_seconds": 81.93,
+    "reported_accumulated_model_seconds": 312.5,
+    "svir_counts": {
+      "entities": 3,
+      "objects": 6,
+      "texts": 110,
+      "events": 124,
+      "scenes": 9,
+      "temporals": 4,
+      "attributes": 3,
+      "actions": 0,
+      "relations": 0
+    },
+    "entity_types": [
+      "frisbee",
+      "clock",
+      "kite"
+    ],
+    "event_types": {
+      "text_appeared": 107,
+      "text_changed": 3,
+      "scene_changed": 8,
+      "clock_appeared": 1,
+      "clock_disappeared": 1,
+      "frisbee_entered": 1,
+      "frisbee_left": 1,
+      "kite_entered": 1,
+      "kite_left": 1
+    },
+    "quality_notes": [
+      "Recognizable OCR text was extracted, with some OCR errors.",
+      "Object labels require visual verification and may be false positives on slide imagery.",
+      "No actions, relations, or person track were emitted.",
+      "All checked object and text boxes were within normalized image bounds."
+    ]
+  },
+  "docker_build_issues": [
+    {
+      "issue": "PyPI read timeout downloading opencv_python_headless",
+      "resolution": "Retried the image build"
+    },
+    {
+      "issue": "Missing libxcb.so.1",
+      "resolution": "Added Debian package libxcb1 to ml-service/Dockerfile"
+    },
+    {
+      "issue": "Missing libGL.so.1",
+      "resolution": "Added Debian package libgl1 to ml-service/Dockerfile"
+    }
+  ],
+  "artifacts": [
+    "real.virex",
+    "real.json",
+    "cost.jsonl",
+    "fake_demo.virex"
+  ]
+}
+```

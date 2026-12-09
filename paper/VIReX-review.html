@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>VIReX: Encode Once, Ask Many Times — Review Paper</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+@page { size: 8.5in 11in; margin: 1in 1.5in 1.1in 1.5in; @bottom-center { content: counter(page); font-family: 'Times New Roman', Times, serif; font-size: 10pt; } }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: 'Times New Roman', 'Nimbus Roman No9 L', Times, serif; font-size: 10pt; line-height: 11pt; color: #000; margin: 0; background:#fff; }
+.page { max-width: 5.5in; margin: 0 auto; }
+h1 { font-size: 17.2pt; line-height: 20pt; font-weight: 700; text-align: center; margin: 0 0 22pt; }
+h2 { font-size: 12pt; line-height: 14pt; font-weight: 700; margin: 17pt 0 8pt; break-after: avoid; }
+h2.nonum { margin-top: 17pt; }
+h2.abs { text-align: center; margin: 14pt 0 6pt; }
+h3 { font-size: 10pt; font-weight: 700; margin: 12pt 0 5pt; break-after: avoid; }
+p { margin: 0 0 6pt; text-align: justify; hyphens: auto; }
+.authors { text-align: center; font-weight: 700; margin: 0 0 4pt; }
+.authors sup { font-weight: 400; font-size: 7pt; }
+.abstract { margin: 0 0.5in; }
+.abstract p { margin-bottom: 5pt; }
+code { font-family: 'Courier New', Consolas, monospace; font-size: 8.8pt; }
+pre { font-family: 'Courier New', Consolas, monospace; font-size: 8pt; line-height: 9.6pt; white-space: pre-wrap; margin: 4pt 0 8pt; break-inside: avoid; }
+ul.tight, ol.tight { margin: 2pt 0 7pt; padding-left: 20pt; } ul.tight li, ol.tight li { margin-bottom: 3pt; text-align: justify; }
+a { color: #000; text-decoration: none; }
+table.t { width: 100%; border-collapse: collapse; margin: 6pt 0 10pt; font-size: 8.6pt; line-height: 10pt; border-top: 1.2pt solid #000; border-bottom: 1.2pt solid #000; }
+table.t th { text-align: left; padding: 3pt 5pt; font-weight: 700; border-bottom: 0.7pt solid #000; }
+table.t td { padding: 2.5pt 5pt; vertical-align: top; }
+table.t th code { color: #000; }
+tr { break-inside: avoid; }
+figure { margin: 10pt 0 12pt; break-inside: avoid; }
+.figbox { padding: 0; }
+figcaption { font-size: 9pt; line-height: 10.5pt; margin-top: 5pt; text-align: justify; }
+.fnote { font-size: 8.2pt; line-height: 9.6pt; margin-top: 2pt; text-align: justify; }
+.callout { border-top: 0.7pt solid #000; border-bottom: 0.7pt solid #000; padding: 5pt 0; margin: 8pt 0 10pt; font-size: 9.4pt; line-height: 10.8pt; text-align: justify; break-inside: avoid; }
+.eq { text-align: center; margin: 8pt 0; }
+.small, p.small { font-size: 8.6pt; line-height: 10pt; }
+.kw { font-size: 9.4pt; }
+ol.refs { font-size: 8.8pt; line-height: 10pt; padding-left: 22pt; } ol.refs li { margin-bottom: 2.5pt; text-align: left; }
+.footnote { font-size: 8pt; line-height: 9.5pt; border-top: 0.6pt solid #000; width: 1.6in; padding-top: 3pt; margin-top: 18pt; }
+.keypoints { display: none; }
+@media screen { body { background: #EEF0F4; } .page { background:#fff; padding: 1in 1.5in; max-width: 8.5in; margin: 14px auto; box-shadow: 0 2px 18px rgba(0,0,0,.12); } }
+</style></head>
+<body><div class="page">
+
+<h1>VIReX: Encode Once, Ask Many Times —<br>A Review of Codec-Style Containers for Queryable Semantic Video</h1>
+<p class="authors">VIReX Project Team<sup>&#8727;</sup></p>
+
+
+<h2 class="abs">Abstract</h2>
+<section class="abstract">
+<p>Video is stored as pixels, yet a growing share of its consumers are machines. Every question an AI system asks about a video typically re-decodes frames, re-runs vision models and then discards what it learned, so cost grows linearly with the number of questions. This review presents <b>VIReX</b>, a codec-style approach that follows an <i>encode once, ask many times</i> principle. At encode time perception is run once and its result is stored as a compact, layered, timestamp-aligned <b>semantic stream</b> (entities, text, events, relations and scenes) inside the same file as an ordinary H.264 pixel stream, together with a per-frame temporal index and CRC-checked sections. Every semantic fact carries a pointer to the pixels that support it, so an answer can always be verified against the source frames.</p>
+<p>We survey the related work on semantic video compression, video-coding-for-machines, scene-graph and event-graph representations and queryable video, and position VIReX against it. We then review the design: the container format, the SVIR semantic schema, the ingestion and timing pipeline, a Go&nbsp;⇄&nbsp;Python gRPC contract for containerised detectors and OCR, and a rule-based temporal engine that turns noisy, irregularly sampled detections into persistent entities and events. We formalise an amortised-cost model, a scalable-layer rate–accuracy protocol and a grounded-fallback policy, and close with open challenges and a research roadmap.</p>
+<p><b>Scope.</b> This is a review and design paper: it reports <i>no experimental results</i>. Quantitative evaluation is described only as a protocol.</p>
+<p class="kw"><b>Keywords:</b> semantic video compression · queryable video · video containers · scene graphs · video retrieval · amortised inference cost · grounded retrieval · multimodal systems</p>
+</section>
+
+<h2>1&nbsp;&nbsp;Introduction</h2>
+<h3>1.1&nbsp;&nbsp;The problem</h3>
+<p>When an LLM or analytics agent is asked about a video, the usual recipe is to decode the file, sample frames, run a vision model (or a multimodal LLM) on them, answer, and throw the intermediate understanding away. A second question repeats the entire procedure. The consequences are structural, not incidental:</p>
+<table class="t">
+<tr><th>Pain point</th><th>Why it hurts</th></tr>
+<tr><td><b>Repeated cost</b></td><td>Every question re-pays decoding and inference. A 30-minute video sampled at 2 fps is ≈3,600 frames; the project notes cite published comparisons in which dense methods consume millions of visual tokens per video [<a href="#r8">8</a>].</td></tr>
+<tr><td><b>Latency</b></td><td>Answers wait on frame decoding and model inference at query time.</td></tr>
+<tr><td><b>Lossy sampling</b></td><td>Uniform sampling can miss short events, small text and fast actions, and the loss differs per question.</td></tr>
+<tr><td><b>No random access to meaning</b></td><td>A player can seek to 12:40, but the file cannot answer “when did the slide title change?”.</td></tr>
+<tr><td><b>Non-portable understanding</b></td><td>Extracted metadata lives in a vendor database, outside any format, and is orphaned if the file moves.</td></tr>
+</table>
+<figure id="fig-paradigm"><div class="figbox"><svg viewBox="0 0 700 330" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<text x="14" y="22" font-size="13" font-weight="700" fill="#E0822B">(a) Conventional: analyse per question</text>
+<rect x="14" y="36" width="140" height="52" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="84.0" y="66.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Question 1</text>
+<rect x="170" y="36" width="140" height="52" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="240.0" y="59.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Decode + sample</text><text x="240.0" y="75.0" text-anchor="middle" font-size="10.5" fill="#5F6673">frames</text>
+<line x1="154" y1="62" x2="162.0" y2="62.0" stroke="#E0822B" stroke-width="1.8"/><polygon points="170.0,62.0 161.7,65.5 161.7,58.5" fill="#E0822B"/>
+<rect x="326" y="36" width="140" height="52" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="396.0" y="59.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Vision model</text><text x="396.0" y="75.0" text-anchor="middle" font-size="10.5" fill="#5F6673">detect / OCR / VLM</text>
+<line x1="310" y1="62" x2="318.0" y2="62.0" stroke="#E0822B" stroke-width="1.8"/><polygon points="326.0,62.0 317.7,65.5 317.7,58.5" fill="#E0822B"/>
+<rect x="482" y="36" width="140" height="52" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="552.0" y="59.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Answer</text><text x="552.0" y="75.0" text-anchor="middle" font-size="10.5" fill="#5F6673">understanding discarded</text>
+<line x1="466" y1="62" x2="474.0" y2="62.0" stroke="#E0822B" stroke-width="1.8"/><polygon points="482.0,62.0 473.7,65.5 473.7,58.5" fill="#E0822B"/>
+<path d="M552 90 C552 120 80 120 84 92" fill="none" stroke="#E0822B" stroke-width="1.6" stroke-dasharray="5 4"/>
+<line x1="84" y1="106" x2="84.0" y2="100.0" stroke="#E0822B" stroke-width="1.8"/><polygon points="84.0,92.0 87.5,100.3 80.5,100.3" fill="#E0822B"/>
+<text x="318" y="128" text-anchor="middle" font-size="11" fill="#E0822B">Question 2, 3, … N repeat the entire pipeline</text>
+<text x="14" y="172" font-size="13" font-weight="700" fill="#2B5FB4">(b) VIReX: encode once, ask many times</text>
+<rect x="14" y="186" width="130" height="52" rx="7" fill="#fff" stroke="#2B5FB4" stroke-width="1.6"/><text x="79.0" y="209.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Video</text><text x="79.0" y="225.0" text-anchor="middle" font-size="10.5" fill="#5F6673">mp4 / mkv</text>
+<rect x="190" y="186" width="150" height="52" rx="7" fill="#EAF0FB" stroke="#2B5FB4" stroke-width="1.6"/><text x="265.0" y="209.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Encode once</text><text x="265.0" y="225.0" text-anchor="middle" font-size="10.5" fill="#5F6673">pixels + semantics</text>
+<rect x="386" y="186" width="150" height="52" rx="7" fill="#EAF0FB" stroke="#2B5FB4" stroke-width="1.6"/><text x="461.0" y="209.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">.virex file</text><text x="461.0" y="225.0" text-anchor="middle" font-size="10.5" fill="#5F6673">pixel | SVIR | indexes</text>
+<line x1="144" y1="212" x2="182.0" y2="212.0" stroke="#2B5FB4" stroke-width="1.8"/><polygon points="190.0,212.0 181.7,215.5 181.7,208.5" fill="#2B5FB4"/>
+<line x1="340" y1="212" x2="378.0" y2="212.0" stroke="#2B5FB4" stroke-width="1.8"/><polygon points="386.0,212.0 377.7,215.5 377.7,208.5" fill="#2B5FB4"/>
+<rect x="386" y="268" width="150" height="46" rx="7" fill="#fff" stroke="#2A9D8F" stroke-width="1.6"/><text x="461.0" y="288.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Index lookup</text><text x="461.0" y="304.0" text-anchor="middle" font-size="10.5" fill="#5F6673">few facts, with citations</text>
+<rect x="572" y="268" width="114" height="46" rx="7" fill="#fff" stroke="#2A9D8F" stroke-width="1.6"/><text x="629.0" y="288.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Answer</text><text x="629.0" y="304.0" text-anchor="middle" font-size="10.5" fill="#5F6673">timestamps</text>
+<rect x="190" y="268" width="150" height="46" rx="7" fill="#fff" stroke="#2A9D8F" stroke-width="1.6"/><text x="265.0" y="295.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Question 1 … N</text>
+<line x1="340" y1="291" x2="378.0" y2="291.0" stroke="#2A9D8F" stroke-width="1.8"/><polygon points="386.0,291.0 377.7,294.5 377.7,287.5" fill="#2A9D8F"/>
+<line x1="536" y1="291" x2="564.0" y2="291.0" stroke="#2A9D8F" stroke-width="1.8"/><polygon points="572.0,291.0 563.7,294.5 563.7,287.5" fill="#2A9D8F"/>
+<line x1="461" y1="238" x2="461.0" y2="260.0" stroke="#2B5FB4" stroke-width="1.8"/><polygon points="461.0,268.0 457.5,259.7 464.5,259.7" fill="#2B5FB4"/>
+<text x="560" y="206" font-size="11" fill="#5F6673">one-time cost</text>
+<text x="560" y="222" font-size="11" fill="#5F6673">paid per video</text>
+</svg></div><figcaption>Figure 1: The paradigm shift. (a) A conventional pipeline pays the vision cost again for every question and discards what it learned. (b) VIReX pays once at encode time and answers later questions from an index inside the file.</figcaption></figure>
+<h3>1.2&nbsp;&nbsp;Thesis</h3>
+<p>Perception should be treated as an <i>encoding</i> step. Just as a conventional codec spends computation once to make pixels cheap to store and play, a semantic codec should spend computation once to make <i>meaning</i> cheap to store and query. The result is a file that is still a normal playable video but additionally <i>knows what is in it</i>, answers questions through indexes rather than frame re-analysis, and cites the timestamps and pixel regions behind every answer.</p>
+<h3>1.3&nbsp;&nbsp;Contributions</h3>
+<p>The work is organised around a <b>semantic rate–distortion</b> view: <i>rate</i> is the number of bytes in the semantic stream plus index, and <i>distortion</i> is the accuracy lost relative to analysing the full-resolution pixels. Four contributions carry the framework; the third column states the scope each takes in this review.</p>
+<table class="t">
+<tr><th style="width:5%">ID</th><th style="width:36%">Contribution</th><th>Treatment in this review</th></tr>
+<tr><td><b>C1</b></td><td><b>Amortised-cost model.</b> The number of questions N* at which encode-once beats re-analysis per question.</td><td>Model formalised (Section 10.1); validation against a baseline is future work.</td></tr>
+<tr><td><b>C2</b></td><td><b>Multi-query benchmark.</b> Many questions per video with full cost accounting (tokens, latency, bytes).</td><td>Question and ground-truth formats described (Section 10.2); benchmark construction is future work.</td></tr>
+<tr><td><b>C3</b></td><td><b>Scalable semantic layers.</b> L0 entities, L1 events/relations, L2 text, L3 embeddings, each independently decodable.</td><td>Schema, per-layer section ids and validation described; layer-wise rate table and accuracy curve are future work.</td></tr>
+<tr><td><b>C4</b></td><td><b>Grounded fallback.</b> Every fact points at its pixels so an agent can verify it or fetch the real frame.</td><td><code>PixelRef</code> on every block, enforced by validation, preserved through track merging; fallback policy described, not evaluated here.</td></tr>
+</table>
+<p>Beyond C1–C4, the report contributes (i) a concrete, versioned container format with a frame-accurate index; (ii) a swappable, containerised perception contract with explicit failure semantics; (iii) a deterministic, reproducible rule-based temporal engine designed for the irregular sampling that semantic pipelines produce; and (iv) a protocol and an explicit list of open challenges for evaluating the approach.</p>
+<h3>1.4&nbsp;&nbsp;Organisation</h3>
+<p>Section 2 positions the work. Sections 3–5 present design principles, the architecture and the container. Section 6 defines SVIR. Sections 7–9 cover the pixel pipeline, perception services and temporal engine. Section 10 describes the evaluation framework without reporting results. Sections 11–13 discuss open challenges, the roadmap and conclusions. Appendices give the reference configuration, a glossary and literature-search keywords.</p>
+
+<h2>2&nbsp;&nbsp;Background and Related Work</h2>
+<p>The individual ingredients of VIReX exist in the literature; the contribution lies in their integration as a persistent, indexed, random-access container with a decoder interface and a cost-aware evaluation. The review below is a first pass compiled for this project and should be extended with a systematic search before novelty claims are made in a submission (search keywords are listed in Appendix D).</p>
+<table class="t">
+<tr><th style="width:21%">Area</th><th style="width:43%">Representative work</th><th>Relation to VIReX</th></tr>
+<tr><td><b>Compressed scene graphs for video LLMs</b></td><td>CSGCoT represents a video with <i>Key-SG</i> and <i>Delta-SG</i> scene graphs modelled on key and delta frames, reporting comparable accuracy with &gt;62 % lower latency on hour-long videos [<a href="#r1">1</a>].</td><td>The nearest idea. It is an answering <i>method</i>; VIReX makes the representation a persistent container with sections, indexes and a decoder. VIReX’s <code>TemporalBlock</code> KEY/DELTA design follows it and adds relation-id lists.</td></tr>
+<tr><td><b>Semantic event graphs</b></td><td>Video → symbols → graphs → language for long-form QA [<a href="#r2">2</a>].</td><td>Same philosophy as a research pipeline; no container, random access or API.</td></tr>
+<tr><td><b>Structured memory for long video</b></td><td>Mind Palace [<a href="#r3">3</a>], VideoAgent [<a href="#r4">4</a>], VideoARM [<a href="#r5">5</a>].</td><td>Memory is built at analysis time inside a model pipeline; VIReX bakes it into the file at encode time.</td></tr>
+<tr><td><b>Video coding for machines</b></td><td>MPEG VCM / FCM compress intermediate neural features for machine tasks [<a href="#r6">6</a>].</td><td>Optimises feature bitrate for a downstream task; does not store human-readable, queryable semantics with an index.</td></tr>
+<tr><td><b>Content description standards</b></td><td>MPEG-7 descriptors and description schemes [<a href="#r12">12</a>].</td><td>Informs time ranges and hierarchy; XML weight and a large descriptor library were rejected for a compact binary design.</td></tr>
+<tr><td><b>Video databases and indexing</b></td><td>Object/OCR/face indexing and metadata databases [<a href="#r7">7</a>].</td><td>Metadata lives in an <i>external</i> database; VIReX stores it <i>in the container</i> with CRC-checked sections.</td></tr>
+<tr><td><b>Long-video token efficiency</b></td><td>Learnable retrieval [<a href="#r8">8</a>]; adaptive key-frame selection [<a href="#r9">9</a>].</td><td>Select frames <i>per query</i>; VIReX precomputes meaning once. These are the natural baselines for Phase 4.</td></tr>
+<tr><td><b>Annotation schemas</b></td><td>Visual Genome [<a href="#r13">13</a>], AVA [<a href="#r14">14</a>], COCO [<a href="#r15">15</a>].</td><td>Source of attributes, subject–predicate–object relations, persistent person ids and normalised boxes in SVIR (Section 6).</td></tr>
+</table>
+<h3>2.1&nbsp;&nbsp;Where the gap lies</h3>
+<p>No surveyed work combines all of: (1) a <i>file format</i> holding pixels and semantics; (2) a compact binary semantic encoding with reported sizes; (3) built-in temporal, entity and text indexes; (4) a decoder and API that serve citable answers; and (5) an end-to-end comparison with a frame-sampling pipeline on storage, latency, tokens and accuracy. Each exists somewhere; the integrated, open, codec-style treatment is the intended contribution. We deliberately do <b>not</b> claim to be first to use scene graphs or structured memory for video LLMs, nor the first video indexing system.</p>
+
+<h2>3&nbsp;&nbsp;Design Principles</h2>
+<ol class="tight">
+<li><b>Encode once, ask many times.</b> Move cost from query time to encode time and report the break-even honestly rather than assuming a win.</li>
+<li><b>Time is exact.</b> Semantic times are integer ticks of the container’s <code>timescale</code>, equal to the pixel stream’s own ticks. Floating-point seconds cannot represent every frame time (1/30000 s = 33.3667 ms is not a whole number of microseconds) and are never stored.</li>
+<li><b>Pixels stay.</b> The pixel stream is kept intact, so semantics are a <i>cache of understanding</i>, not a replacement for evidence. A wrong detector can always be checked against the frames.</li>
+<li><b>Ground every claim.</b> Every block carries a <code>PixelRef</code> (time span, optional frame id, optional box). A block without one is invalid.</li>
+<li><b>Layers are first-class.</b> Semantics are split into layers that are stored, indexed and decoded independently, so rate can be traded against accuracy per question type.</li>
+<li><b>Fail loudly.</b> A silently incomplete semantic stream is worse than a failed encode; by default one failed frame aborts the run.</li>
+<li><b>Evolve additively.</b> Containers and schemas grow only by adding fields and sections; readers skip what they do not know. A freeze test enforces this.</li>
+<li><b>Models are replaceable.</b> Perception is reached through a typed contract; swapping a model is an environment change, not a code change.</li>
+</ol>
+
+<h2>4&nbsp;&nbsp;System Architecture</h2>
+<p>The encoder has two concurrent halves that meet in the container writer (Figure <a href="#fig-arch">2</a>). The <b>pixel half</b> turns the source into a playable H.264 stream with exact timestamps. The <b>semantic half</b> samples frames, sends them to containerised models, and converts detections into a time-aligned graph. They run in parallel and share a bounded-memory scheduler, so memory is set by buffer sizes and not by video length.</p>
+<figure id="fig-arch"><div class="figbox"><svg viewBox="0 0 700 470" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<rect x="4" y="4" width="692" height="462" rx="10" fill="#FAFBFD" stroke="#E3E6EB"/>
+<rect x="14" y="14" width="470" height="440" rx="10" fill="#F2F6FD" stroke="#2B5FB4" stroke-dasharray="6 4"/>
+<text x="26" y="34" font-size="12" font-weight="700" fill="#2B5FB4">Go core  (virex-encode)</text>
+<rect x="504" y="14" width="182" height="300" rx="10" fill="#FDF5EC" stroke="#E0822B" stroke-dasharray="6 4"/>
+<text x="516" y="34" font-size="12" font-weight="700" fill="#E0822B">Docker · Python</text>
+<rect x="30" y="50" width="140" height="48" rx="7" fill="#fff" stroke="#2B5FB4" stroke-width="1.6"/><text x="100.0" y="71.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Video input</text><text x="100.0" y="87.0" text-anchor="middle" font-size="10.5" fill="#5F6673">mp4 / mkv</text>
+<rect x="30" y="126" width="140" height="48" rx="7" fill="#fff" stroke="#2B5FB4" stroke-width="1.6"/><text x="100.0" y="147.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Ingest</text><text x="100.0" y="163.0" text-anchor="middle" font-size="10.5" fill="#5F6673">ffprobe PTS · RGB24 pipe</text>
+<rect x="30" y="202" width="140" height="48" rx="7" fill="#fff" stroke="#2B5FB4" stroke-width="1.6"/><text x="100.0" y="223.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Scheduler</text><text x="100.0" y="239.0" text-anchor="middle" font-size="10.5" fill="#5F6673">bounded channels</text>
+<rect x="30" y="278" width="140" height="48" rx="7" fill="#fff" stroke="#2B5FB4" stroke-width="1.6"/><text x="100.0" y="299.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Sampler</text><text x="100.0" y="315.0" text-anchor="middle" font-size="10.5" fill="#5F6673">scene / N / T seconds</text>
+<line x1="100" y1="98" x2="100.0" y2="118.0" stroke="#5F6673" stroke-width="1.8"/><polygon points="100.0,126.0 96.5,117.7 103.5,117.7" fill="#5F6673"/>
+<line x1="100" y1="174" x2="100.0" y2="194.0" stroke="#5F6673" stroke-width="1.8"/><polygon points="100.0,202.0 96.5,193.7 103.5,193.7" fill="#5F6673"/>
+<line x1="100" y1="250" x2="100.0" y2="270.0" stroke="#5F6673" stroke-width="1.8"/><polygon points="100.0,278.0 96.5,269.7 103.5,269.7" fill="#5F6673"/>
+<rect x="210" y="126" width="130" height="48" rx="7" fill="#fff" stroke="#2A9D8F" stroke-width="1.6"/><text x="275.0" y="147.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Pixel pipeline</text><text x="275.0" y="163.0" text-anchor="middle" font-size="10.5" fill="#5F6673">copy | x264 CRF 18</text>
+<line x1="170" y1="150" x2="202.0" y2="150.0" stroke="#2A9D8F" stroke-width="1.8"/><polygon points="210.0,150.0 201.7,153.5 201.7,146.5" fill="#2A9D8F"/>
+<path d="M100 98 L100 108 L275 108 L275 126" fill="none" stroke="#2A9D8F" stroke-width="1.6"/>
+<rect x="210" y="278" width="140" height="48" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="280.0" y="299.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">semantic/analyze</text><text x="280.0" y="315.0" text-anchor="middle" font-size="10.5" fill="#5F6673">parallel · ordered</text>
+<line x1="170" y1="302" x2="202.0" y2="302.0" stroke="#E0822B" stroke-width="1.8"/><polygon points="210.0,302.0 201.7,305.5 201.7,298.5" fill="#E0822B"/>
+<rect x="520" y="54" width="150" height="100" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="595.0" y="101.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">ObjectDetector</text><text x="595.0" y="117.0" text-anchor="middle" font-size="10.5" fill="#5F6673">YOLOv8n  :50051</text>
+<rect x="520" y="178" width="150" height="100" rx="7" fill="#fff" stroke="#E0822B" stroke-width="1.6"/><text x="595.0" y="225.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">TextReader</text><text x="595.0" y="241.0" text-anchor="middle" font-size="10.5" fill="#5F6673">EasyOCR  :50052</text>
+<line x1="350" y1="296" x2="514.4" y2="125.8" stroke="#E0822B" stroke-width="1.8"/><polygon points="520.0,120.0 516.8,128.4 511.7,123.5" fill="#E0822B"/>
+<line x1="350" y1="308" x2="512.6" y2="239.1" stroke="#E0822B" stroke-width="1.8"/><polygon points="520.0,236.0 513.7,242.5 511.0,236.0" fill="#E0822B"/>
+<text x="436" y="196" font-size="10.5" fill="#E0822B" transform="rotate(-38 436 196)">gRPC · RGB24</text>
+<rect x="210" y="356" width="140" height="48" rx="7" fill="#fff" stroke="#7B5EA7" stroke-width="1.6"/><text x="280.0" y="377.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Temporal engine</text><text x="280.0" y="393.0" text-anchor="middle" font-size="10.5" fill="#5F6673">tracker · rules</text>
+<line x1="280" y1="326" x2="280.0" y2="348.0" stroke="#7B5EA7" stroke-width="1.8"/><polygon points="280.0,356.0 276.5,347.7 283.5,347.7" fill="#7B5EA7"/>
+<rect x="30" y="356" width="140" height="48" rx="7" fill="#fff" stroke="#7B5EA7" stroke-width="1.6"/><text x="100.0" y="377.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">SVIR builder</text><text x="100.0" y="393.0" text-anchor="middle" font-size="10.5" fill="#5F6673">L0 · L1 · L2 · PixelRef</text>
+<line x1="210" y1="380" x2="178.0" y2="380.0" stroke="#7B5EA7" stroke-width="1.8"/><polygon points="170.0,380.0 178.3,376.5 178.3,383.5" fill="#7B5EA7"/>
+<rect x="380" y="356" width="90" height="48" rx="7" fill="#EAF0FB" stroke="#2B5FB4" stroke-width="1.6"/><text x="425.0" y="377.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">.virex</text><text x="425.0" y="393.0" text-anchor="middle" font-size="10.5" fill="#5F6673">writer</text>
+<line x1="100" y1="404" x2="100.0" y2="422.0" stroke="#7B5EA7" stroke-width="1.8"/><polygon points="100.0,430.0 96.5,421.7 103.5,421.7" fill="#7B5EA7"/>
+<path d="M100 430 L425 430 L425 404" fill="none" stroke="#7B5EA7" stroke-width="1.8"/>
+<line x1="425" y1="418" x2="425.0" y2="412.0" stroke="#7B5EA7" stroke-width="1.8"/><polygon points="425.0,404.0 428.5,412.3 421.5,412.3" fill="#7B5EA7"/>
+<path d="M340 174 L340 190 L425 190 L425 356" fill="none" stroke="#2A9D8F" stroke-width="1.8"/>
+<line x1="425" y1="340" x2="425.0" y2="348.0" stroke="#2A9D8F" stroke-width="1.8"/><polygon points="425.0,356.0 421.5,347.7 428.5,347.7" fill="#2A9D8F"/>
+<text x="430" y="232" font-size="10.5" fill="#2A9D8F">pixel stream</text>
+<text x="108" y="424" font-size="10.5" fill="#7B5EA7">semantic stream</text>
+<rect x="520" y="340" width="150" height="48" rx="7" fill="#fff" stroke="#8A8F98" stroke-width="1.6"/><text x="595.0" y="361.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Cost logger</text><text x="595.0" y="377.0" text-anchor="middle" font-size="10.5" fill="#5F6673">per-call JSONL (C1)</text>
+<line x1="350" y1="302" x2="590" y2="340" stroke="#8A8F98" stroke-dasharray="3 4"/>
+<rect x="520" y="400" width="150" height="42" rx="7" fill="#F4F5F7" stroke="#8A8F98" stroke-width="1.6"/><text x="595.0" y="418.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1F2430">Decoder · API</text><text x="595.0" y="434.0" text-anchor="middle" font-size="10.5" fill="#5F6673">Phase 3 (planned)</text>
+</svg></div><figcaption>Figure 2: Implemented encoder architecture (Phases 1–2). The Go core owns timing, sampling, tracking and the container; perception runs in swappable Python containers reached over gRPC. The pixel and semantic paths run concurrently and meet in the writer. The decoder and API (dashed grey) are specified but not yet built.</figcaption></figure>
+<table class="t">
+<tr><th style="width:21%">Component</th><th style="width:36%">Responsibility</th><th>Notable behaviour</th></tr>
+<tr><td><code>codec/encoder</code></td><td>FFmpeg ingestion; frames as raw RGB24 plus true PTS/DTS/key flags from <code>ffprobe</code> packets.</td><td>Never derives time from <code>frame ÷ fps</code>; handles variable frame rate and negative first DTS.</td></tr>
+<tr><td><code>codec/scheduler</code></td><td>Bounded channels and back-pressure.</td><td>Memory is constant in video length (8 frames of 720p ≈ 22 MB).</td></tr>
+<tr><td><code>codec/sampler</code></td><td>Chooses frames for semantic analysis: every N frames, every T seconds, or on scene change.</td><td>Histogram + mean-absolute-difference cut detector with minimum and maximum gap.</td></tr>
+<tr><td><code>codec/pixel</code></td><td>Pixel stream: stream copy or libx264 re-encode.</td><td><code>auto</code> picks copy for 8-bit yuv420p H.264, which is lossless relative to the source.</td></tr>
+<tr><td><code>semantic/*</code></td><td>gRPC clients, parallel ordered analysis, OCR reuse.</td><td>Retries only transient errors; per-attempt timeouts; fail-fast when a container is down.</td></tr>
+<tr><td><code>temporal/*</code></td><td>Tracker, text tracker, rule engine, graph/SVIR builder.</td><td>Deterministic: identical input produces a byte-identical SVIR.</td></tr>
+<tr><td><code>codec/container</code></td><td>Writer, reader, index, CRC.</td><td>Reader reaches the semantic section without reading the pixel section.</td></tr>
+<tr><td><code>cost</code></td><td>JSONL cost log.</td><td>One record per stage and per ML call, with model name and version (C1).</td></tr>
+</table>
+<p>The proto contracts are versioned in <code>proto/ml/v1</code> and <code>svir/schema</code>.</p>
+
+<h2>5&nbsp;&nbsp;The VIReX Container</h2>
+<h3>5.1&nbsp;&nbsp;Design decision: custom container versus MP4 extension</h3>
+<p>ISO BMFF (MP4) and Matroska both separate a media-data region from an index that locates it [<a href="#r16">16</a>, <a href="#r17">17</a>], and a BMFF file may carry application data in <code>uuid</code> boxes (as C2PA does [<a href="#r18">18</a>]). However, the C2PA experience also shows that “the specification allows an extension” does not mean every player tolerates it: some browsers fail on unknown top-level boxes. VIReX needs first-class sections for semantics, indexes and per-section integrity with a <code>layer</code> field, which would have to be forced into MP4’s track and metadata model. We therefore chose a <b>custom <code>.virex</code> container</b> that carries a normal H.264 stream, and plan a separate <code>virex-export</code> to produce an MP4 for ordinary players.</p>
+<table class="t">
+<tr><th>Requirement</th><th>MP4 (ISO BMFF)</th><th>Matroska</th><th>VIReX</th></tr>
+<tr><td>Identification</td><td><code>ftyp</code></td><td>EBML header</td><td><code>VIRX</code> magic</td></tr>
+<tr><td>Structure</td><td>Nested boxes</td><td>EBML elements</td><td>Fixed header + section table</td></tr>
+<tr><td>Seek index</td><td><code>stts</code>/<code>stss</code> sample tables</td><td><code>Cues</code></td><td>Required per-frame TEMPORAL_INDEX</td></tr>
+<tr><td>Custom semantic stream</td><td>Possible (box fitting, player-compat risk)</td><td>Possible</td><td>Native</td></tr>
+<tr><td>Per-section CRC32 and layer id</td><td>Not core</td><td>Partial</td><td>Explicit</td></tr>
+</table>
+<figure id="fig-container"><div class="figbox"><svg viewBox="0 0 700 440" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<text x="14" y="14" font-size="11" fill="#5F6673">offset 0</text>
+<rect x="14" y="22" width="380" height="54" fill="#2B5FB4" stroke="#fff" stroke-width="2"/>
+<text x="26" y="42" font-size="12.5" font-weight="700" fill="#fff">HEADER</text>
+<text x="26" y="58" font-size="10.5" fill="#fff">72 B · magic VIRX · version · w×h · timescale</text>
+<text x="26" y="71" font-size="10.5" fill="#fff">codec · schema version · CRC32</text>
+<line x1="400" x2="414" y1="49.0" y2="49.0" stroke="#5F6673"/>
+<text x="420" y="47.0" font-size="11" fill="#1F2430">header_crc32 + table_crc32</text>
+<text x="420" y="61.0" font-size="11" fill="#5F6673">guard the front of the file</text>
+<rect x="14" y="76" width="380" height="54" fill="#4C7BC7" stroke="#fff" stroke-width="2"/>
+<text x="26" y="96" font-size="12.5" font-weight="700" fill="#fff">SECTION TABLE</text>
+<text x="26" y="112" font-size="10.5" fill="#fff">n × 40 B entries · type · layer · flags</text>
+<text x="26" y="125" font-size="10.5" fill="#fff">offset · length · crc32 · start · end</text>
+<line x1="400" x2="414" y1="103.0" y2="103.0" stroke="#5F6673"/>
+<text x="420" y="101.0" font-size="11" fill="#1F2430">section_entry_size lets the</text>
+<text x="420" y="115.0" font-size="11" fill="#5F6673">table grow compatibly</text>
+<rect x="14" y="130" width="380" height="80" fill="#2A9D8F" stroke="#fff" stroke-width="2"/>
+<text x="26" y="150" font-size="12.5" font-weight="700" fill="#fff">PIXEL</text>
+<text x="26" y="166" font-size="10.5" fill="#fff">H.264 Annex B elementary stream</text>
+<text x="26" y="179" font-size="10.5" fill="#fff">access-unit delimiter at every frame</text>
+<line x1="400" x2="414" y1="170.0" y2="170.0" stroke="#5F6673"/>
+<text x="420" y="168.0" font-size="11" fill="#1F2430">≈17.19 MB on the real</text>
+<text x="420" y="182.0" font-size="11" fill="#5F6673">9.5-minute clip (97 % of file)</text>
+<rect x="14" y="210" width="380" height="54" fill="#E0822B" stroke="#fff" stroke-width="2"/>
+<text x="26" y="230" font-size="12.5" font-weight="700" fill="#fff">SEMANTIC</text>
+<text x="26" y="246" font-size="10.5" fill="#fff">Protobuf SVIR · layer = ALL, or one</text>
+<text x="26" y="259" font-size="10.5" fill="#fff">section per layer / time segment</text>
+<line x1="400" x2="414" y1="237.0" y2="237.0" stroke="#5F6673"/>
+<text x="420" y="235.0" font-size="11" fill="#1F2430">≈0.07 MB for 124 events,</text>
+<text x="420" y="249.0" font-size="11" fill="#5F6673">110 text blocks, 9 scenes</text>
+<rect x="14" y="264" width="380" height="54" fill="#7B5EA7" stroke="#fff" stroke-width="2"/>
+<text x="26" y="284" font-size="12.5" font-weight="700" fill="#fff">TEMPORAL_INDEX</text>
+<text x="26" y="300" font-size="10.5" fill="#fff">32 B per frame (required, decode order)</text>
+<text x="26" y="313" font-size="10.5" fill="#fff">pts · dts · offset · size · key flag</text>
+<line x1="400" x2="414" y1="291.0" y2="291.0" stroke="#5F6673"/>
+<text x="420" y="289.0" font-size="11" fill="#1F2430">13,673 frames × 32 B ≈ 0.44 MB</text>
+<text x="420" y="303.0" font-size="11" fill="#5F6673">binary-searchable by DTS</text>
+<rect x="14" y="318" width="380" height="54" fill="#9CA1AB" stroke="#fff" stroke-width="2"/>
+<text x="26" y="338" font-size="12.5" font-weight="700" fill="#fff">AUDIO</text>
+<text x="26" y="354" font-size="10.5" fill="#fff">reserved · ADTS AAC · start tick</text>
+<text x="26" y="367" font-size="10.5" fill="#fff">rules fixed, not yet written</text>
+<line x1="400" x2="414" y1="345.0" y2="345.0" stroke="#5F6673"/>
+<text x="420" y="343.0" font-size="11" fill="#1F2430">dropped with a warning today</text>
+<text x="420" y="357.0" font-size="11" fill="#5F6673"></text>
+<rect x="14" y="372" width="380" height="54" fill="#6B7280" stroke="#fff" stroke-width="2"/>
+<text x="26" y="392" font-size="12.5" font-weight="700" fill="#fff">METADATA</text>
+<text x="26" y="408" font-size="10.5" fill="#fff">JSON · tool version · config</text>
+<text x="26" y="421" font-size="10.5" fill="#fff">models used · pass statistics</text>
+<text x="14" y="446" font-size="11" fill="#5F6673">Every section is CRC32-checked; unknown section types are skipped via offset/length.</text>
+<text x="14" y="462" font-size="11" fill="#5F6673">Section heights are schematic, not to scale (see the container figure for measured proportions).</text>
+</svg></div><figcaption>Figure 3: The <code>.virex</code> v0.1 container. A fixed 72-byte header and a section table at the front let a reader reach any section with one small read; each section is independently CRC32-checked.</figcaption></figure>
+<h3>5.2&nbsp;&nbsp;Layout</h3>
+<p>All integers are little-endian; all offsets are absolute. The 72-byte header (Figure <a href="#fig-container">3</a>) carries the format version, <code>min_reader</code> version, geometry, <code>timescale</code>, duration, pixel-codec id (H.264, H.265 or AV1 ids are reserved), schema version, and CRCs of the header and section table. Each 40-byte section entry holds <code>type</code>, <code>layer</code>, flags (bit 0: zstd), <code>offset</code>, <code>length</code>, <code>crc32</code> and a <code>[start,end]</code> tick range. Several sections may share a type and layer, which lets semantic data be stored as <b>time segments</b>: a query for minute 30 reads one small segment with its own CRC instead of the whole stream.</p>
+<table class="t">
+<tr><th style="width:20%">Section type</th><th>Content (v0.1)</th></tr>
+<tr><td>PIXEL (1)</td><td>H.264 Annex B elementary stream with an access-unit delimiter at every frame, so frame boundaries are findable without a decoder.</td></tr>
+<tr><td>SEMANTIC (2)</td><td>Protobuf SVIR document; may be empty (valid). One section with layer <code>ALL</code>, or one per layer / time segment.</td></tr>
+<tr><td>TEMPORAL_INDEX (3)</td><td>Required, per-frame, decode order, 32-byte records <code>(pts, dts, offset, size, flags)</code>.</td></tr>
+<tr><td>METADATA (4)</td><td>JSON: tool version, configuration, models used, pass statistics.</td></tr>
+<tr><td>AUDIO (5)</td><td>Reserved. Rules fixed (ADTS AAC, start tick); not yet written, audio is dropped with a warning.</td></tr>
+</table>
+<h3>5.3&nbsp;&nbsp;Why the per-frame temporal index is required</h3>
+<p>An Annex B stream has no timestamps and no index: seeking means scanning from the start, and a variable-frame-rate stream cannot be rebuilt from a nominal fps. An early review of the draft container found that its temporal index was optional and undefined, semantic data was a single blob, and only H.264 had an id. Four changes followed: a required 32-byte-per-frame index in decode order (≈3.5 MB per hour at 30 fps); a time range on every table entry; codec ids for H.265 and AV1; and tick-based timestamps with DTS so the original timing can be rebuilt exactly. <code>FrameAt(pts)</code> performs a binary search on DTS followed by a bounded scan of at most 32 frames (the reorder limit). Because FFmpeg cannot accept per-frame timestamps for a raw Annex B pipe, the decoder writes the MP4 itself in Go from the PIXEL section and the index; for every test clip <code>ffprobe</code> reports identical <code>pts</code>, <code>dts</code> and key flags for source and decoded file, and per-frame pixel hashes match.</p>
+<h3>5.4&nbsp;&nbsp;Integrity and versioning</h3>
+<p>Every section has a CRC32 (IEEE); the table and header each have one too. CRC32 detects accidental corruption only; tamper protection would be a separate hash or signature section. The Go standard library uses hardware CRC paths (CLMUL/SSE4.2), so checksum cost is not a concern. Readers must: (1) skip unknown section types; (2) accept compatible changes (new sections, header flags or Protobuf fields) under a minor-version bump; (3) refuse a file when their version is below <code>min_reader</code>; and (4) use <code>header_size</code> and <code>section_entry_size</code> rather than constants, so headers and entries may grow.</p>
+
+<h2>6&nbsp;&nbsp;SVIR: the Semantic Video Intermediate Representation</h2>
+<p>SVIR is a Protobuf schema (v0.1) whose blocks are aligned to the container’s timescale and organised in four layers (Figure <a href="#fig-layers">4</a>).</p>
+<figure id="fig-layers"><div class="figbox"><svg viewBox="0 0 700 300" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<rect x="16" y="18" width="430" height="54" rx="6" fill="#B8BCC5"/>
+<text x="30" y="40" font-size="12.5" font-weight="700" fill="#fff">L3  Embeddings · captions</text>
+<text x="30" y="58" font-size="10.5" fill="#fff" opacity="0.95">EmbeddingBlock</text>
+<text x="462" y="49" font-size="11" fill="#1F2430">reserved (stretch goal, not built)</text>
+<rect x="16" y="80" width="430" height="54" rx="6" fill="#7B5EA7"/>
+<text x="30" y="102" font-size="12.5" font-weight="700" fill="#fff">L2  Text</text>
+<text x="30" y="120" font-size="10.5" fill="#fff" opacity="0.95">TextBlock (OCR tracks)</text>
+<text x="462" y="111" font-size="11" fill="#1F2430">110 blocks on the real clip</text>
+<rect x="16" y="142" width="430" height="54" rx="6" fill="#E0822B"/>
+<text x="30" y="164" font-size="12.5" font-weight="700" fill="#fff">L1  Events · actions · relations · scenes · temporal</text>
+<text x="30" y="182" font-size="10.5" fill="#fff" opacity="0.95">EventBlock · ActionBlock · RelationBlock · SceneBlock · TemporalBlock</text>
+<text x="462" y="173" font-size="11" fill="#1F2430">124 events · 9 scenes · 4 temporal blocks</text>
+<rect x="16" y="204" width="430" height="54" rx="6" fill="#2B5FB4"/>
+<text x="30" y="226" font-size="12.5" font-weight="700" fill="#fff">L0  Entities · objects · attributes</text>
+<text x="30" y="244" font-size="10.5" fill="#fff" opacity="0.95">Entity · ObjectBlock · AttributeBlock</text>
+<text x="462" y="235" font-size="11" fill="#1F2430">3 entities · 6 object blocks</text>
+<text x="16" y="294" font-size="11" fill="#5F6673">Every block carries <tspan font-weight="700">layer</tspan> (C3) and <tspan font-weight="700">pixel_ref</tspan> (C4). Decoding L0 alone never reads L1–L3.</text>
+</svg></div><figcaption>Figure 4: Scalable semantic layers (contribution C3). Layers map one-to-one onto section-table layer ids, so a reader may open only the layers a question needs. Counts are from the real-clip run in Section 10.</figcaption></figure>
+<table class="t">
+<tr><th style="width:17%">Message</th><th style="width:7%">Layer</th><th>Fields (besides <code>layer</code> and <code>pixel_ref</code>)</th></tr>
+<tr><td><code>Entity</code></td><td>L0</td><td>id, type, first_seen, last_seen</td></tr>
+<tr><td><code>ObjectBlock</code></td><td>L0</td><td>entity_id, class, bbox, confidence, timestamp</td></tr>
+<tr><td><code>AttributeBlock</code></td><td>L0</td><td>entity_id, key, value, interval, confidence</td></tr>
+<tr><td><code>EventBlock</code></td><td>L1</td><td>type, start, end, entity_ids, region, confidence</td></tr>
+<tr><td><code>ActionBlock</code></td><td>L1</td><td>subject_id, action, start, end, confidence</td></tr>
+<tr><td><code>RelationBlock</code></td><td>L1</td><td>id, subject_id, relation, object_id, start, end, confidence</td></tr>
+<tr><td><code>SceneBlock</code></td><td>L1</td><td>label, context, start, end</td></tr>
+<tr><td><code>TemporalBlock</code></td><td>L1</td><td>kind (KEY|DELTA), t_start, t_end, base_t, active/added/removed entity ids and relation ids</td></tr>
+<tr><td><code>TextBlock</code></td><td>L2</td><td>content, bbox, confidence, timestamp</td></tr>
+<tr><td><code>EmbeddingBlock</code></td><td>L3</td><td>model, vector, caption, timestamp (reserved)</td></tr>
+</table>
+<h3>6.1&nbsp;&nbsp;Conventions</h3>
+<ul class="tight">
+<li><b>Common field numbers.</b> <code>layer = 14</code> and <code>pixel_ref = 15</code> in every block; block-specific fields use 1–13, so later additions never collide.</li>
+<li><b>Normalised boxes</b> in [0,1] with a top-left origin make blocks resolution-independent.</li>
+<li><b>Optional presence</b> on <code>confidence</code> and <code>frame_id</code> distinguishes “unknown” from 0.</li>
+<li><b>Validation</b> (<code>schema.Validate</code>) rejects a block without layer or pixel_ref, <code>t_start &gt; t_end</code>, out-of-range boxes or confidences, and dangling entity or relation ids.</li>
+</ul>
+<h3>6.2&nbsp;&nbsp;Influences</h3>
+<p>A comparison with MPEG-7, Visual Genome, COCO, AVA and Key-SG/Delta-SG shaped the schema. Visual Genome contributed attributes and subject–predicate–object relations with ids; AVA contributed one action per person per time with a persistent person id and normalised boxes; CSGCoT contributed key/delta states, which VIReX extends with relation id lists. Three gaps in the first draft were closed because of the survey: <code>AttributeBlock</code>, <code>RelationBlock.id</code> and relation lists in <code>TemporalBlock</code>. Deliberately not copied: XML and the MPEG-7 descriptor library (too heavy), segmentation masks (large, not needed yet), WordNet synsets (a Phase 3 dictionary concern) and floating-point seconds.</p>
+<h3>6.3&nbsp;&nbsp;Safe evolution</h3>
+<p>Schema changes follow Protobuf wire rules, enforced by a freeze test (<code>TestSchemaOnlyGrows</code>) that records every field number, type and enum value and fails if any line changes or disappears. Adding fields, messages and enum values is safe (old readers keep unknown fields; tested). Changing a field number or type, reusing a removed number, or changing the meaning of a value is never allowed.</p>
+
+<h2>7&nbsp;&nbsp;Pixel Pipeline and Ingestion</h2>
+<p>The pixel pipeline is deliberately conventional: the contribution is the semantic layer, and writing a pixel codec is out of scope. Three design decisions define it.</p>
+<h3>7.1&nbsp;&nbsp;Frame transport</h3>
+<p>Raw RGB24 over an FFmpeg pipe is the simplest and lowest-overhead format inside a process. JPEG needs frame framing (scanning for the end-of-image marker <code>FF D9</code>, safe because <code>FF</code> inside entropy-coded data is stuffed as <code>FF 00</code>) and is lossy; PNG is lossless but costs substantially more CPU. The policy is therefore RGB24 inside the process and JPEG (or PNG when small text must stay exact) only for sampled frames sent over a network. A program must also never stop reading the pipe on error, or FFmpeg blocks on a full pipe — the pipeline drains stdout before waiting.</p>
+<h3>7.2&nbsp;&nbsp;Exact timestamps</h3>
+<p>Frame times come from packet <code>pts</code>, <code>dts</code> and key flags obtained with <code>ffprobe -show_entries packet=pts,dts,size,pos,flags</code>, mapped to frames by sorted order. Nominal rates such as <code>r_frame_rate</code> are unreliable for variable-frame-rate sources, so the container stores a required per-frame index instead of deriving times from a frame rate. A re-encode can shift a non-zero start offset to zero unless the source’s first PTS is added back, and Matroska stores no or partial DTS, which must be synthesised from PTS order.</p>
+<h3>7.3&nbsp;&nbsp;Encoder defaults and copy mode</h3>
+<p>Defaults are chosen by sweeping CRF, preset and GOP and judging them with SSIM [<a href="#r19">19</a>] and PSNR against the source. The design settles on a moderate CRF (18), preset <code>medium</code> (slower presets gain little size for much more time, and faster presets change the size/quality balance so that comparisons at one CRF become unfair) and a 2-second GOP, which trades a small size cost for frequent random-access points; the encoder adds scene-cut key frames on top.</p>
+<p>When the source is already 8-bit yuv420p H.264, <b>copy mode</b> keeps the source’s coded frames: pixels and timestamps are identical and the only cost is the fixed container overhead. This is the default for such sources, and it means the pixel stream is not a compression contribution of this work.</p>
+
+<h2>8&nbsp;&nbsp;Semantic Extraction Services</h2>
+<h3>8.1&nbsp;&nbsp;Containerised perception behind a typed contract</h3>
+<p>Perception runs in Python containers reached over gRPC [<a href="#r20">20</a>]. Two services are defined in <code>proto/ml/v1/ml.proto</code>: <code>ObjectDetector</code> (<code>Detect</code>, <code>Info</code>) and <code>TextReader</code> (<code>Read</code>, <code>Info</code>). One image is started twice with a different <code>VIREX_ROLE</code> (detector on :50051, OCR on :50052); a third role serves both. Which model runs is configuration (<code>VIREX_DETECTOR_BACKEND</code>, <code>VIREX_DETECTOR_MODEL</code>, <code>VIREX_OCR_BACKEND</code>); the Go side sees only the proto. The default models are YOLOv8n [<a href="#r21">21</a>] trained on COCO-80 [<a href="#r15">15</a>] and EasyOCR [<a href="#r22">22</a>]; PaddleOCR is available behind a build argument. EasyOCR was preferred as default because it shares PyTorch with the detector, keeping one framework in the image.</p>
+<p>Two services rather than one combined <code>Analyze</code> call were chosen because the cost profiles of detection and text reading differ substantially: OCR can be scaled, disabled or moved to a GPU independently, at the price of sending a frame twice, which is cheap on a loopback or bridge network. Boxes return normalised to [0,1], the SVIR convention. Frames travel as raw RGB24 by default (2.76 MB at 720p; no loss, which matters for small text), with JPEG optional for remote containers; message limits are raised to 64 MB so a 25 MB 4K frame fits.</p>
+<h3>8.2&nbsp;&nbsp;Reliability semantics</h3>
+<table class="t">
+<tr><th style="width:36%">Situation</th><th>Behaviour</th></tr>
+<tr><td><code>UNAVAILABLE</code>, <code>DEADLINE_EXCEEDED</code>, <code>ABORTED</code>, <code>RESOURCE_EXHAUSTED</code></td><td>Retried with exponential backoff and jitter (default 2 retries, 200 ms first delay).</td></tr>
+<tr><td><code>INVALID_ARGUMENT</code>, <code>INTERNAL</code></td><td>Not retried: it would fail identically.</td></tr>
+<tr><td>One attempt too slow</td><td>Per-attempt timeout (30 s), then retry.</td></tr>
+<tr><td>Container down at start</td><td>Encode fails within 20 s with an actionable message before any video work.</td></tr>
+<tr><td>Model still loading</td><td>Waits up to 300 s; the service loads models before opening its port and <code>Info.ready</code> says so.</td></tr>
+<tr><td>A frame fails after retries</td><td>Encode fails by default (a silently incomplete SVIR is worse); <code>ml.max_frame_errors</code> permits skipping a few, and the tracker bridges the gap.</td></tr>
+</table>
+<h3>8.3&nbsp;&nbsp;Parallel, ordered analysis and static-frame OCR reuse</h3>
+<p>The <code>analyze</code> worker pool processes sampled frames in parallel but delivers results in frame order, with bounded queues so memory stays constant. Detection and OCR of one frame run side by side. Because a lecture slide may stay on screen for minutes while the sampler keeps picking frames, and OCR is the slowest call, a frame is <b>not</b> sent for OCR if every cell of a 48×27 luma grid changed by less than 6 levels since the last OCR’d frame; it reuses that frame’s text. The test is on the <i>worst</i> cell rather than the average, so a new bullet point — whose cells change by tens of levels — always triggers OCR. The threshold is a tunable parameter whose effect must be validated on varied footage (Section 10.2).</p>
+<h3>8.4&nbsp;&nbsp;Licensing</h3>
+<p>Ultralytics YOLO is AGPL-3.0 (enterprise licence available). This is acceptable inside a research deployment; the licence must be reviewed before the container image is distributed.</p>
+
+<h2>9&nbsp;&nbsp;Temporal Semantic Engine</h2>
+<p>The engine converts noisy, irregularly sampled detections into persistent entities with lifetimes, and derives events, actions and relations from deterministic rules. Determinism is a design goal: the same frames always yield the same, byte-identical SVIR, which makes experiments reproducible.</p>
+<h3>9.1&nbsp;&nbsp;Why not plain SORT</h3>
+<p>SORT [<a href="#r23">23</a>] assumes a frame every ≈33 ms. A semantic pipeline samples about once per second, so a walking person moves further than their own width between samples and box overlap alone is zero. The tracker therefore adds: (i) a <b>centre-distance gate</b> (0.6 mean diagonals) with a size-similarity check; (ii) <b>half-speed constant-velocity prediction</b> capped at 1 s, which stops crossing people swapping ids without letting a stopped object’s prediction run away; and (iii) <b>gaps measured in seconds</b> (3 s), not frames. Assignment is per-class Hungarian [<a href="#r24">24</a>] over a cost of IoU plus distance, implemented in-house and verified against brute force on 300 random matrices. <code>min_hits = 2</code> drops one-frame flicker. Classes never mix, so a <code>tv</code>↔<code>laptop</code> flip makes two tracks — a known weakness.</p>
+<p>The sampler and tracker must agree: with scene-change sampling and a 10-second maximum gap, tracks fragment. The encoder warns when the sampler’s longest gap exceeds the tracker’s and tightens the sampler’s <code>max_gap_seconds</code> to 1 s by default.</p>
+<h3>9.2&nbsp;&nbsp;Text merging</h3>
+<p>OCR boxes of static text jitter by a few pixels, so two readings join a text track when box IoU ≥ 0.3 <i>and</i> text similarity (one minus normalised edit distance over lower-cased, punctuation-free text) ≥ 0.7. The track’s text is a confidence-weighted vote over readings, so flicker such as <i>lntro</i> loses to <i>Intro</i>. <code>text_changed</code> fires when a new track starts within 3 s and with ≥ 30 % box overlap after a different text ended there; otherwise <code>text_appeared</code>.</p>
+<h3>9.3&nbsp;&nbsp;Rules with hysteresis</h3>
+<table class="t">
+<tr><th style="width:21%">Output</th><th style="width:47%">Rule</th><th>Defaults</th></tr>
+<tr><td><code>walking</code> / <code>standing</code></td><td>Smoothed net centre speed in body-heights per second (independent of camera distance); two thresholds; short stretches absorbed.</td><td>start ≥ 0.30, stop &lt; 0.15, min 1 s</td></tr>
+<tr><td><code>&lt;class&gt;_entered/_left</code></td><td>First/last sighting touches left or right frame edge, more than 2 s from the start/end of the video.</td><td>edge margin 0.05</td></tr>
+<tr><td><code>near</code></td><td>Centre distance relative to the summed half-diagonals; hysteresis.</td><td>1.0 enter / 1.4 keep</td></tr>
+<tr><td><code>holding</code></td><td>≥ 50 % (kept to 30 %) of a hand-sized object’s box inside a person’s; object area ≤ 35 % of the person’s.</td><td>subjects: person only</td></tr>
+<tr><td><code>object_moved</code></td><td>Non-person object moves ≥ 0.03 of frame width during a moving stretch.</td><td>—</td></tr>
+<tr><td><code>scene_changed</code></td><td>Sampler picked the frame because of a cut.</td><td>—</td></tr>
+</table>
+<p>Hysteresis (a looser threshold to switch off than on) prevents a value that hovers at a limit from flickering; minimum durations and gap tolerance absorb missed samples. Only person-subject pairs are compared for relations, avoiding a quadratic explosion of “chair near table”. Two-dimensional overlap cannot distinguish <i>holding</i> from standing in front of or behind an object, so <code>holding</code> is expected to produce false positives; <code>pointing_to</code> requires pose and is not implemented. <b>All thresholds are reasoned, not tuned on real footage.</b></p>
+<h3>9.4&nbsp;&nbsp;From tracks to SVIR</h3>
+<ul class="tight">
+<li><b>Lifetimes</b> in <code>Entity.first_seen/last_seen</code>, with <code>pixel_ref</code> spanning the lifetime and pointing to the most confident sighting (C4).</li>
+<li><b>Delta-coded boxes:</b> <code>ObjectBlock</code>s are kept for the first and last sighting and any box that moved or resized more than 0.02 of the frame since the last kept one. This keeps the block count proportional to motion rather than to the number of samples.</li>
+<li><b>Readable names</b> (<code>person_01</code>) as <code>AttributeBlock key=name</code>, to avoid changing the unsigned schema.</li>
+<li><b>Graph state:</b> <code>TemporalBlock</code> KEY snapshots every 30 s with DELTA blocks against the last KEY; a test rebuilds the active entity set from KEY+DELTA and compares it with ground truth.</li>
+</ul>
+
+<h2>10&nbsp;&nbsp;Evaluation Framework</h2>
+<p>This review reports no measurements. This section specifies how the approach should be evaluated so that results from different implementations are comparable.</p>
+<h3>10.1&nbsp;&nbsp;Amortised cost model (C1)</h3>
+<p>Let <i>E</i> be the one-time encode cost, <i>q<sub>v</sub></i> the cost of answering one question from a VIReX file and <i>q<sub>b</sub></i> the cost of answering it with a conventional pipeline. Total cost after <i>N</i> questions is</p>
+<p class="eq"><i>T</i><sub>VIReX</sub>(N) = E + N · q<sub>v</sub> &nbsp;&nbsp;&nbsp; <i>T</i><sub>base</sub>(N) = N · q<sub>b</sub> &nbsp;&nbsp;&nbsp; ⇒ &nbsp;&nbsp; N* = E / (q<sub>b</sub> − q<sub>v</sub>)</p>
+<p>Cost may be measured in seconds, tokens or money. If the baseline re-analyses a fraction <i>f</i> of a full analysis pass of cost <i>A</i> per question, then <i>q<sub>b</sub></i> = f · A, and when the encode cost is comparable to one full pass, encode-once is overtaken by the baseline only for very small <i>f</i>. The fraction depends on question type: needle-in-a-haystack queries have small <i>f</i>, summarisation has <i>f</i> near 1. The model is a framework for analysis, not an empirical claim.</p>
+<h3>10.2&nbsp;&nbsp;Protocol</h3>
+<table class="t">
+<tr><th style="width:18%">Axis</th><th>Metrics</th></tr>
+<tr><td>Processing</td><td>Encode, decode and extraction time; query latency; random semantic access latency.</td></tr>
+<tr><td>Storage</td><td>Source, <code>.virex</code>, pixel, semantic and index sizes; semantic compression ratio; bytes per layer; byte cost of <code>pixel_ref</code>.</td></tr>
+<tr><td>Semantic quality</td><td>Object precision/recall; OCR accuracy; event time error; tracking (ID switches, fragmentation); retrieval precision/recall.</td></tr>
+<tr><td>AI</td><td>Tokens and vision-model calls per question; time to answer; answer accuracy on a fixed benchmark.</td></tr>
+<tr><td>Controls</td><td>Hold-out test clips never tuned on; an equivalent baseline (same models, same sampling); per-question-type reporting; repeated runs with variance.</td></tr>
+</table>
+<p>The headline experiment (C3) measures answer accuracy as a function of the bytes of semantic layers decoded, with the conventional pipeline as a reference point (Figure <a href="#fig-rateacc">5</a>). The grounded fallback (C4) is evaluated as three policies — <i>semantic-only</i>, <i>semantic + verify-on-low-confidence</i>, <i>semantic + verify-always</i> — measuring <b>grounding precision</b>: does the cited block really contain the fact?</p>
+<figure id="fig-rateacc"><div class="figbox"><svg viewBox="0 0 620 300" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<g transform="translate(0,0)">
+<line x1="44" x2="600" y1="248" y2="248" stroke="#1F2430" stroke-width="1.2"/>
+<line x1="44" x2="44" y1="16" y2="248" stroke="#1F2430" stroke-width="1.2"/>
+<polyline points="127.7,206.2 295.1,127.4 454.6,71.7 573.1,48.5" fill="none" stroke="#2B5FB4" stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<circle cx="127.7" cy="206.2" r="5.5" fill="#fff" stroke="#2B5FB4" stroke-width="2"/>
+<text x="127.7" y="226.2" text-anchor="middle" font-size="11" fill="#1F2430">L0</text>
+<circle cx="295.1" cy="127.4" r="5.5" fill="#fff" stroke="#2B5FB4" stroke-width="2"/>
+<text x="295.1" y="147.4" text-anchor="middle" font-size="11" fill="#1F2430">L0+L1</text>
+<circle cx="454.6" cy="71.7" r="5.5" fill="#fff" stroke="#2B5FB4" stroke-width="2"/>
+<text x="454.6" y="91.7" text-anchor="middle" font-size="11" fill="#1F2430">L0+L1+L2</text>
+<circle cx="573.1" cy="48.5" r="5.5" fill="#fff" stroke="#2B5FB4" stroke-width="2"/>
+<text x="573.1" y="68.5" text-anchor="middle" font-size="11" fill="#1F2430">all layers</text>
+<rect x="538.3" y="23.0" width="14" height="14" fill="#E0822B" transform="rotate(45 545.3 30.0)"/>
+<text x="524.3" y="35.0" text-anchor="end" font-size="11" fill="#1F2430">conventional pipeline (reference point)</text>
+<text x="66.0" y="23.0" font-size="11" fill="#C8486B" font-weight="700">SCHEMATIC — no measured data. Protocol for experiment C3.</text>
+<text x="322" y="290" text-anchor="middle" font-size="12" fill="#1F2430">Semantic stream size (bytes, log)  →</text>
+<text transform="translate(15,132) rotate(-90)" text-anchor="middle" font-size="12" fill="#1F2430">Answer accuracy  →</text>
+</g>
+</svg></div><figcaption>Figure 5: Protocol for the headline experiment (C3): answer accuracy as a function of the bytes of semantic layers decoded, with the conventional pipeline as a reference point. No accuracy data exist yet; this figure fixes the axes and the layer sets that Phase 4 will measure.</figcaption><div class="fnote">Schematic only. Curve shape is illustrative and carries no information.</div></figure>
+
+<h2>11&nbsp;&nbsp;Open Challenges and Limitations</h2>
+<table class="t">
+<tr><th style="width:24%">Challenge</th><th>Discussion</th></tr>
+<tr><td><b>Ground truth</b></td><td>Detection, OCR, tracking, event and question-answering accuracy require hand-labelled clips and question sets across varied footage (lectures, street, indoor, screen recordings).</td></tr>
+<tr><td><b>Closed-vocabulary detectors</b></td><td>COCO-80 labels do not cover slides, diagrams or UI; false positives on graphics are expected. Open-vocabulary detectors, VLM captioning (L3) and confidence filtering are candidate remedies.</td></tr>
+<tr><td><b>Untuned rules</b></td><td>Thresholds in the temporal engine are reasoned, not tuned. ID switches, fragmentation and false-event rates are open questions; there is no re-identification after long absences or cuts, and <code>holding</code> cannot separate “in hand” from “in front of”.</td></tr>
+<tr><td><b>Semantic compression</b></td><td>The semantic stream is specified as uncompressed Protobuf with a planned compact encoding; the achievable compression ratio is unknown.</td></tr>
+<tr><td><b>Pixel and platform limits</b></td><td>H.264 8-bit 4:2:0, one video track, one SPS/PPS per stream; audio dropped; open-GOP leading pictures not special-cased in seeking.</td></tr>
+<tr><td><b>Sampling trade-off</b></td><td>Static-frame OCR reuse and sparse sampling save work but can miss small changes; the savings–recall trade-off needs study.</td></tr>
+<tr><td><b>Provenance of notes</b></td><td>Several research notes were drafted by an AI assistant from summaries; the CSGCoT paper was read only at abstract level. They require human review before any novelty claim is published.</td></tr>
+</table>
+
+<h2>12&nbsp;&nbsp;Roadmap</h2>
+<figure id="fig-roadmap"><div class="figbox"><svg viewBox="0 0 700 250" xmlns="http://www.w3.org/2000/svg" role="img" style="font-family:Helvetica,Arial,sans-serif;width:100%;height:auto">
+<text x="8" y="32" font-size="12.5" font-weight="700" fill="#1F2430">Phase 1  Foundation</text>
+<text x="8" y="48" font-size="10.5" fill="#5F6673">ingest · schema · container · CLI</text>
+<rect x="270" y="22" width="260" height="22" rx="4" fill="#E3E6EB"/>
+<rect x="270" y="22" width="260" height="22" rx="4" fill="#2A9D8F"/>
+<text x="540" y="38" font-size="11" fill="#1F2430">complete · tested</text>
+<text x="8" y="88" font-size="12.5" font-weight="700" fill="#1F2430">Phase 2  Semantic extraction</text>
+<text x="8" y="104" font-size="10.5" fill="#5F6673">gRPC · YOLO/OCR · tracker · rules</text>
+<rect x="270" y="78" width="260" height="22" rx="4" fill="#E3E6EB"/>
+<rect x="270" y="78" width="221" height="22" rx="4" fill="#2A9D8F"/>
+<text x="540" y="94" font-size="11" fill="#1F2430">built · real run once · no ground truth</text>
+<text x="8" y="144" font-size="12.5" font-weight="700" fill="#1F2430">Phase 3  Compression · indexes · API</text>
+<text x="8" y="160" font-size="10.5" fill="#5F6673">compact binary · layers · decoder</text>
+<rect x="270" y="134" width="260" height="22" rx="4" fill="#E3E6EB"/>
+<rect x="270" y="134" width="10" height="22" rx="4" fill="#8A8F98"/>
+<text x="540" y="150" font-size="11" fill="#1F2430">stubs only</text>
+<text x="8" y="200" font-size="12.5" font-weight="700" fill="#1F2430">Phase 4  AI · workers · evaluation</text>
+<text x="8" y="216" font-size="10.5" fill="#5F6673">RAG · baseline · C1–C4 experiments</text>
+<rect x="270" y="190" width="260" height="22" rx="4" fill="#E3E6EB"/>
+<text x="540" y="206" font-size="11" fill="#1F2430">not started</text>
+</svg></div><figcaption>Figure 6: Implementation status as of this report. The foundation and extraction stages are implemented; compression, indexing, the decoder API and the end-to-end evaluation are specified but not yet built.</figcaption></figure>
+<h3>12.1&nbsp;&nbsp;Compression, indexes, decoder and API</h3>
+<p>Planned stages for the semantic stream: duplicate removal; entity references as integers; dictionary encoding of class, action, relation and event names; 8-bit confidence quantisation; varint timestamp deltas and bbox deltas per entity; compact <code>pixel_ref</code>; optional zstd. The Protobuf encoding stays as a reference so that <code>decode(encode(x)) == x</code> can be proved on every clip. Each layer becomes its own stream with its own dictionary and delta state, producing a <b>rate table</b> (cumulative bytes for L0, L0+L1, L0+L1+L2, all). Indexes — temporal (sorted pairs with sparse checkpoints), entity, inverted event/text, and optional brute-force vector — enable semantic random access that never reads the whole stream. The decoder rebuilds the graph, offers <code>Open(file, layers=[L0,L1])</code> and a synchroniser so that <code>GetFrame(t)</code> returns pixels plus the active semantics. The Go HTTP API exposes <code>GetFrame</code>, <code>GetObjects</code>, <code>GetText</code>, <code>GetEvents</code>, <code>GetTimeline</code>, <code>GetEntity</code>, <code>SearchSemantic</code>, <code>GetEvidence</code> and a <code>?layers=</code> selector.</p>
+<h3>12.2&nbsp;&nbsp;AI integration and evaluation</h3>
+<p>The query path takes a question, parses time hints, searches the indexes, formats a compact timeline context (not raw JSON), and calls a provider-agnostic LLM interface; an agent loop adds <code>getEvents</code>, <code>getText</code>, <code>getEntity</code>, <code>searchSemantic</code> and <code>getFrame</code> tools. Layer selection (C3) starts at L0+L1 and adds L2 or L3 only when the question type needs them. In-process background workers provide job states, retries with backoff, partial resume and metrics.</p>
+<p>Future work beyond the project scope includes a learned pixel codec, audio and speech recognition as an additional text layer, streaming and fragmented layouts, hardware acceleration, and an MP4 export.</p>
+
+<h2>13&nbsp;&nbsp;Conclusion</h2>
+<p>VIReX reframes video understanding as an encoding problem: spend perception once, store the result as a compact, layered, indexed and grounded semantic stream beside an unmodified pixel stream, and answer later questions from the file. This review has positioned the idea against semantic video compression, coding for machines, scene-graph video representations and queryable video; described a versioned container with a frame-accurate index and per-section integrity, an additive semantic schema, a swappable containerised perception contract, and a deterministic temporal engine for irregular sampling; and specified a cost model and evaluation protocol.</p>
+<p>The central claim — that questions get cheaper and no less accurate — remains to be tested. The next steps are ordered: label ground truth on varied footage, build the compact encoding and indexes, implement the decoder and API, and run a multi-question benchmark against an equivalent baseline.</p>
+
+<h2 class="nonum">References</h2>
+<ol class="refs">
+<li id="r1">“Accelerating Long Video Understanding via Compressed Scene Graph (CSGCoT).” ACM Multimedia, 2025. doi:10.1145/3746027.3754765. <i>(Read at abstract level only.)</i></li>
+<li id="r2">“Semantic Event Graphs for Long-Form Video Question Answering.” arXiv:2601.06097.</li>
+<li id="r3">“Building a Mind Palace: Structuring Environment-Grounded Semantic Graphs for Effective Long Video Analysis with LLMs.” arXiv:2501.04336.</li>
+<li id="r4">“VideoAgent: Long-form Video Understanding with Large Language Model as Agent.” arXiv:2403.11481.</li>
+<li id="r5">“VideoARM: Hierarchical memory for long video understanding.” arXiv:2512.12360.</li>
+<li id="r6">L.-Y. Duan et al., “Video Coding for Machines: A Paradigm of Collaborative Compression and Intelligent Analytics.” arXiv:2001.03569; and MPEG Feature Coding for Machines (FCM) overview.</li>
+<li id="r7">“Indexes for User Access to Large Video Databases.” ResearchGate publication 2304226.</li>
+<li id="r8">“Long Video Understanding with Learnable Retrieval in Video-Language Models.” arXiv:2312.04931.</li>
+<li id="r9">“GOPAgen: key-frame efficient long-video agent.” arXiv:2606.06532. <i>(As recorded in project notes; verify.)</i></li>
+<li id="r10">ITU-T Rec. H.264 | ISO/IEC 14496-10, “Advanced Video Coding.”</li>
+<li id="r11">Google Protocol Buffers: language guide and encoding. protobuf.dev.</li>
+<li id="r12">ISO/IEC 15938, “MPEG-7: Multimedia Content Description Interface”; H. Kosch, “MPEG-7 and Multimedia Database Systems,” SIGMOD Record 31(2), 2002.</li>
+<li id="r13">R. Krishna et al., “Visual Genome: Connecting Language and Vision Using Crowdsourced Dense Image Annotations,” IJCV 2017. arXiv:1602.07332.</li>
+<li id="r14">C. Gu et al., “AVA: A Video Dataset of Spatio-temporally Localized Atomic Visual Actions,” CVPR 2018.</li>
+<li id="r15">T.-Y. Lin et al., “Microsoft COCO: Common Objects in Context,” ECCV 2014.</li>
+<li id="r16">ISO/IEC 14496-12, “ISO Base Media File Format”; Apple QuickTime File Format, “Atoms.”</li>
+<li id="r17">Matroska specification: data layout, cues, element ordering. matroska.org/technical.</li>
+<li id="r18">C2PA Technical Specification 2.0 (BMFF <code>uuid</code> box embedding). spec.c2pa.org.</li>
+<li id="r19">Z. Wang, A. Bovik, H. Sheikh, E. Simoncelli, “Image quality assessment: from error visibility to structural similarity,” IEEE TIP 13(4), 2004.</li>
+<li id="r20">gRPC Authors, “gRPC: a high-performance, open source universal RPC framework.” grpc.io.</li>
+<li id="r21">G. Jocher et al., “Ultralytics YOLO (v8).” github.com/ultralytics/ultralytics. AGPL-3.0.</li>
+<li id="r22">JaidedAI, “EasyOCR.” github.com/JaidedAI/EasyOCR.</li>
+<li id="r23">A. Bewley et al., “Simple Online and Realtime Tracking,” ICIP 2016. arXiv:1602.00763.</li>
+<li id="r24">H. W. Kuhn, “The Hungarian method for the assignment problem,” Naval Research Logistics Quarterly 2(1–2), 1955.</li>
+<li id="r25">P. Deutsch, “GZIP file format specification version 4.3,” RFC 1952, 1996 (CRC-32).</li>
+</ol>
+<p class="small">Entries r1–r9 and r13–r15 are carried over from the project’s own survey notes, several of which were compiled from search summaries rather than full reading; verify every bibliographic detail before submission.</p>
+
+<h2 class="nonum">Appendix A&nbsp;&nbsp;Reference encoder configuration (<code>configs/phase2.json</code>)</h2>
+<pre>pixel:    mode=auto  crf=18  preset=medium  gop_seconds=2
+sampler:  mode=scene_change  hist_threshold=0.35  mad_threshold=0.12
+          min_gap_seconds=0.25  max_gap_seconds=1
+ml:       detect=127.0.0.1:50051  ocr=127.0.0.1:50052  timeout=30 s  retries=2
+          backoff=200 ms  max_message=64 MB  format=rgb24  workers=4  static_levels=6
+engine:   tracker{match_iou=0.3 dist_gate=0.6 max_gap=3 s min_hits=2}
+          text{min_similarity=0.7 min_iou=0.3 max_gap=2 s min_hits=2}
+          events{edge_margin=0.05 boundary=2 s text_change=3 s}
+          motion{walk_enter=0.30 walk_exit=0.15 min_segment=1 s}
+          relations{near 1.0/1.4  hold 0.5/0.3  min_hits=2  gap=3 s}
+          svir{bbox_delta=0.02  key_interval=30 s}</pre>
+<h2 class="nonum">Appendix B&nbsp;&nbsp;Glossary</h2>
+<table class="t small">
+<tr><td><b>SVIR</b></td><td>Semantic Video Intermediate Representation (the Protobuf schema)</td><td><b>PTS / DTS</b></td><td>Presentation / decode timestamp</td></tr>
+<tr><td><b>GOP</b></td><td>Group of pictures (key frame and dependants)</td><td><b>CRF</b></td><td>Constant rate factor (x264 quality target)</td></tr>
+<tr><td><b>SSIM / PSNR</b></td><td>Structural similarity / peak signal-to-noise ratio</td><td><b>VFR</b></td><td>Variable frame rate</td></tr>
+<tr><td><b>IoU</b></td><td>Intersection over union (box overlap)</td><td><b>OCR</b></td><td>Optical character recognition</td></tr>
+<tr><td><b>KEY / DELTA</b></td><td>Full snapshot / changes against last snapshot</td><td><b>VLM</b></td><td>Vision-language model</td></tr>
+<tr><td><b>CSGCoT</b></td><td>Compressed scene-graph chain-of-thought</td><td><b>VCM / FCM</b></td><td>Video / feature coding for machines (MPEG)</td></tr>
+<tr><td><b>RTF</b></td><td>Real-time factor: processing time ÷ video duration</td><td><b>N*</b></td><td>Break-even number of questions</td></tr>
+</table>
+<h2 class="nonum">Appendix C&nbsp;&nbsp;Literature-search keywords</h2>
+<p class="small">semantic video compression · video coding for machines · feature coding for machines · compressed scene graph video · semantic event graph video QA · video knowledge graph indexing · video database management system · queryable video representation · structured memory long video LLM · video token compression · MPEG-7 semantic description · MPEG CDVA</p>
+
+<div class="footnote"><sup>&#8727;</sup>Review paper, version 1.0, December 2026. Author list to be completed.</div>
+</div></body></html>

@@ -4,48 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"virex/codec/container"
+	"virex/codec/decoder"
 	"virex/codec/pipeline"
 	"virex/cost"
 	"virex/semantic/mltest"
 	"virex/svir/schema"
 )
 
-// makeClip renders a 14 s, 10 fps clip with solid rectangles the fake ML model understands:
-//
-//	red   "person": walks in from the left edge at t=3, stops at x=120 at t=7, vanishes at t=10
-//	blue  "phone":  in the person's box from t=5 to t=9
-//	green "text":   on screen t=0..8
-//	the background turns grey at t=7 (a scene cut)
-func makeClip(t *testing.T, dir string) string {
-	t.Helper()
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not on PATH")
-	}
-	graph := strings.Join([]string{
-		"color=c=white:s=320x180:r=10:d=14[bg]",
-		"color=c=0xE61414:s=40x80:r=10:d=14[p]",
-		"color=c=0x1414E6:s=16x24:r=10:d=14[ph]",
-		"color=c=0x14E614:s=120x20:r=10:d=14[tx]",
-		"[bg]drawbox=x=0:y=0:w=iw:h=ih:color=gray:t=fill:enable='gte(t,7)'[b1]",
-		"[b1][p]overlay=x='if(lt(t,7),(t-3)*30,120)':y=50:enable='between(t,3,10)'[b2]",
-		"[b2][ph]overlay=x=130:y=80:enable='between(t,5,9)'[b3]",
-		"[b3][tx]overlay=x=180:y=20:enable='between(t,0,8)'[v]",
-	}, ";")
-	out := filepath.Join(dir, "clip.mp4")
-	args := []string{"-v", "error", "-y", "-filter_complex", graph, "-map", "[v]", "-t", "14",
-		"-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", "-g", "20", out}
-	if b, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg: %v: %s", err, b)
-	}
-	return out
-}
+func makeClip(t *testing.T, dir string) string { return mltest.MakeClip(t, dir) }
 
 func readBack(t *testing.T, virex string) (*schema.SVIRDocument, pipeline.Metadata, *container.Reader) {
 	t.Helper()
@@ -62,29 +34,9 @@ func readBack(t *testing.T, virex string) (*schema.SVIRDocument, pipeline.Metada
 	if err := rd.VerifyAll(); err != nil {
 		t.Fatal(err)
 	}
-	var docs []*schema.SVIRDocument
-	for _, e := range rd.FindRange(container.SectionSemantic, container.LayerAll, 0, 0) {
-		b, err := rd.ReadSection(e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d, err := schema.Unmarshal(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		docs = append(docs, d)
-	}
-	if len(docs) == 0 {
-		e, ok := rd.FindType(container.SectionSemantic)
-		if !ok {
-			t.Fatal("no semantic section")
-		}
-		b, _ := rd.ReadSection(e)
-		d, err := schema.Unmarshal(b)
-		if err != nil {
-			t.Fatal(err)
-		}
-		docs = append(docs, d)
+	doc, err := decoder.ReadSVIR(rd)
+	if err != nil {
+		t.Fatal(err)
 	}
 	me, _ := rd.FindType(container.SectionMetadata)
 	mb, _ := rd.ReadSection(me)
@@ -92,7 +44,7 @@ func readBack(t *testing.T, virex string) (*schema.SVIRDocument, pipeline.Metada
 	if err := json.Unmarshal(mb, &meta); err != nil {
 		t.Fatal(err)
 	}
-	return docs[0], meta, rd
+	return doc, meta, rd
 }
 
 func mlConfig(addr string) pipeline.Config {
@@ -226,7 +178,6 @@ func TestEncodeWithMLSplitLayers(t *testing.T) {
 	clip := makeClip(t, dir)
 	srv := mltest.Start(t)
 	cfg := mlConfig(srv.Addr)
-	cfg.SplitLayers = true
 	out := filepath.Join(dir, "split.virex")
 	if _, err := pipeline.Encode(context.Background(), clip, out, cfg, nil); err != nil {
 		t.Fatal(err)
@@ -238,24 +189,22 @@ func TestEncodeWithMLSplitLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var docs []*schema.SVIRDocument
-	for l := container.Layer(1); l <= 4; l++ {
-		if e, ok := rd.Find(container.SectionSemantic, l); ok {
-			b, err := rd.ReadSection(e)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, err := schema.Unmarshal(b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			docs = append(docs, d)
-		}
+	sem, err := decoder.OpenSemantic(rd)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(docs) < 3 {
-		t.Fatalf("%d layer sections, want L0, L1 and L2", len(docs))
+	if n := len(sem.Layers()); n < 3 {
+		t.Fatalf("%d layers stored, want L0, L1 and L2", n)
 	}
-	if err := schema.Validate(schema.Merge(docs...), true); err != nil {
+	docs, err := sem.AllDocs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []*schema.SVIRDocument
+	for _, d := range docs {
+		parts = append(parts, d.Doc)
+	}
+	if err := schema.Validate(schema.Merge(parts...), true); err != nil {
 		t.Fatalf("merged layers: %v", err)
 	}
 }

@@ -25,9 +25,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VIREX_MODEL_DIR=/models \
     YOLO_CONFIG_DIR=/models/ultralytics
 
-# libgomp1: OpenMP runtime used by torch. libglib2.0-0: needed by opencv.
+# libgomp1: OpenMP runtime used by torch. libglib2.0-0, libxcb1, libgl1: needed when opencv
+# is imported (found missing on the first real build: libxcb.so.1, then libGL.so.1).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 \
+    && apt-get install -y --no-install-recommends libgomp1 libglib2.0-0 libxcb1 libgl1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
